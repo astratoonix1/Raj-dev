@@ -1,0 +1,20 @@
+{
+  "name": "rajdev-live-ai-backend",
+  "version": "1.0.0",
+  "description": "Always-live Render + MongoDB backend server for the Raj Dev Android AI app (real-time live voice, camera vision, translation, TTS, and persistent MongoDB history).",
+  "main": "server.js",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "@google/genai": "^1.15.0",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "mongodb": "^6.16.0",
+    "ws": "^8.18.1"
+  }
+}

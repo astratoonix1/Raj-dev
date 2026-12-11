@@ -1,0 +1,408 @@
+package com.example.ai
+
+import android.graphics.Bitmap
+import android.util.Base64
+import android.util.Log
+import com.example.data.GeminiVoiceOption
+import com.example.data.VoicePreferencesRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
+
+private const val TAG = "RenderBackendClient"
+private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+data class BackendHealthResult(
+    val ok: Boolean,
+    val aiConfigured: Boolean,
+    val mongoStatus: String,
+    val message: String
+)
+
+data class PersistedChatMessage(
+    val id: String,
+    val isUser: Boolean,
+    val text: String,
+    val hasVisionTag: Boolean,
+    val isLiveTranscript: Boolean
+)
+
+data class PersistedTranslation(
+    val id: String,
+    val sourceLang: String,
+    val targetLang: String,
+    val sourceText: String,
+    val translatedText: String,
+    val isLiveVoice: Boolean
+)
+
+data class SimpleHistoryTurn(
+    val role: String,
+    val text: String
+)
+
+/**
+ * Connects the Raj Dev Android app directly to Raj Dev's self-hosted Render + MongoDB backend.
+ * Zero Firebase App Check required; keeps all API keys and MongoDB credentials strictly on the server.
+ */
+class RenderBackendClient {
+
+    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .pingInterval(20, TimeUnit.SECONDS)
+        .build()
+
+    private fun Request.Builder.withAuth(accessKey: String): Request.Builder {
+        if (accessKey.isNotBlank()) {
+            header("Authorization", "Bearer ${accessKey.trim()}")
+        }
+        return this
+    }
+
+    private fun parseErrorBody(raw: String?, fallback: String): String {
+        if (raw.isNullOrBlank()) return fallback
+        return try {
+            val obj = JSONObject(raw)
+            obj.optString("error").ifBlank { fallback }
+        } catch (_: Exception) {
+            fallback
+        }
+    }
+
+    suspend fun testConnection(rawUrl: String, accessKey: String): BackendHealthResult =
+        withContext(Dispatchers.IO) {
+            val baseUrl = VoicePreferencesRepository.normalizeBaseUrl(rawUrl)
+            if (baseUrl.isBlank()) {
+                return@withContext BackendHealthResult(
+                    ok = false,
+                    aiConfigured = false,
+                    mongoStatus = "not_configured",
+                    message = "Please enter your Render Server URL."
+                )
+            }
+            try {
+                val request = Request.Builder()
+                    .url("$baseUrl/api/status")
+                    .withAuth(accessKey)
+                    .get()
+                    .build()
+
+                httpClient.newCall(request).execute().use { response ->
+                    val bodyStr = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        val err = parseErrorBody(bodyStr, "Server returned HTTP ${response.code}")
+                        return@withContext BackendHealthResult(
+                            ok = false,
+                            aiConfigured = false,
+                            mongoStatus = "error",
+                            message = err
+                        )
+                    }
+                    val json = JSONObject(bodyStr)
+                    val aiReady = json.optBoolean("aiConfigured", false)
+                    val mongo = json.optString("mongodb", "not_configured")
+                    val statusMsg = buildString {
+                        append("Connected to Render Server")
+                        append(" · MongoDB: ")
+                        append(if (mongo == "connected") "Connected" else mongo)
+                        if (!aiReady) append(" (Add GEMINI_API_KEY in Render)")
+                    }
+                    BackendHealthResult(
+                        ok = true,
+                        aiConfigured = aiReady,
+                        mongoStatus = mongo,
+                        message = statusMsg
+                    )
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Connection check failed", e)
+                BackendHealthResult(
+                    ok = false,
+                    aiConfigured = false,
+                    mongoStatus = "error",
+                    message = e.localizedMessage ?: "Could not reach Render server."
+                )
+            }
+        }
+
+    suspend fun fetchMessages(
+        baseUrl: String,
+        accessKey: String,
+        deviceId: String
+    ): List<PersistedChatMessage> = withContext(Dispatchers.IO) {
+        val cleanBase = VoicePreferencesRepository.normalizeBaseUrl(baseUrl)
+        val encodedId = URLEncoder.encode(deviceId, "UTF-8")
+        val request = Request.Builder()
+            .url("$cleanBase/api/messages?deviceId=$encodedId")
+            .withAuth(accessKey)
+            .get()
+            .build()
+
+        httpClient.newCall(request).execute().use { response ->
+            val bodyStr = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw IOException(parseErrorBody(bodyStr, "Failed to load MongoDB messages (HTTP ${response.code})"))
+            }
+            val arr = JSONObject(bodyStr).optJSONArray("messages") ?: JSONArray()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val text = obj.optString("text")
+                    if (text.isNotBlank()) {
+                        add(
+                            PersistedChatMessage(
+                                id = obj.optString("id"),
+                                isUser = obj.optBoolean("isUser", false),
+                                text = text,
+                                hasVisionTag = obj.optBoolean("hasVisionTag", false),
+                                isLiveTranscript = obj.optBoolean("isLiveTranscript", false)
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun clearMessages(
+        baseUrl: String,
+        accessKey: String,
+        deviceId: String
+    ) = withContext(Dispatchers.IO) {
+        val cleanBase = VoicePreferencesRepository.normalizeBaseUrl(baseUrl)
+        val encodedId = URLEncoder.encode(deviceId, "UTF-8")
+        val request = Request.Builder()
+            .url("$cleanBase/api/messages?deviceId=$encodedId")
+            .withAuth(accessKey)
+            .delete()
+            .build()
+
+        httpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                Log.w(TAG, "clearMessages returned HTTP ${response.code}")
+            }
+        }
+    }
+
+    suspend fun fetchTranslations(
+        baseUrl: String,
+        accessKey: String,
+        deviceId: String
+    ): List<PersistedTranslation> = withContext(Dispatchers.IO) {
+        val cleanBase = VoicePreferencesRepository.normalizeBaseUrl(baseUrl)
+        val encodedId = URLEncoder.encode(deviceId, "UTF-8")
+        val request = Request.Builder()
+            .url("$cleanBase/api/translations?deviceId=$encodedId")
+            .withAuth(accessKey)
+            .get()
+            .build()
+
+        httpClient.newCall(request).execute().use { response ->
+            val bodyStr = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw IOException(parseErrorBody(bodyStr, "Failed to load MongoDB translations (HTTP ${response.code})"))
+            }
+            val arr = JSONObject(bodyStr).optJSONArray("translations") ?: JSONArray()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    add(
+                        PersistedTranslation(
+                            id = obj.optString("id"),
+                            sourceLang = obj.optString("sourceLang", "Auto Detect"),
+                            targetLang = obj.optString("targetLang", "Hindi"),
+                            sourceText = obj.optString("sourceText"),
+                            translatedText = obj.optString("translatedText"),
+                            isLiveVoice = obj.optBoolean("isLiveVoice", false)
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun streamChat(
+        baseUrl: String,
+        accessKey: String,
+        deviceId: String,
+        history: List<SimpleHistoryTurn>,
+        prompt: String,
+        image: Bitmap? = null,
+        preferFast: Boolean = false,
+        onChunk: (accumulated: String) -> Unit
+    ): String = withContext(Dispatchers.IO) {
+        val cleanBase = VoicePreferencesRepository.normalizeBaseUrl(baseUrl)
+        val historyJson = JSONArray()
+        for (turn in history.takeLast(20)) {
+            historyJson.put(
+                JSONObject()
+                    .put("role", turn.role)
+                    .put("text", turn.text)
+            )
+        }
+
+        val payload = JSONObject()
+            .put("deviceId", deviceId)
+            .put("prompt", prompt)
+            .put("preferFast", preferFast)
+            .put("history", historyJson)
+
+        if (image != null) {
+            val stream = ByteArrayOutputStream()
+            image.compress(Bitmap.CompressFormat.JPEG, 78, stream)
+            val b64 = Base64.encodeToString(stream.toByteArray(), Base64.NO_WRAP)
+            payload.put("imageBase64", b64)
+        }
+
+        val request = Request.Builder()
+            .url("$cleanBase/api/chat/stream")
+            .withAuth(accessKey)
+            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        readSseStream(request, onChunk)
+    }
+
+    suspend fun streamTranslation(
+        baseUrl: String,
+        accessKey: String,
+        deviceId: String,
+        text: String,
+        sourceLang: String,
+        targetLang: String,
+        isLiveVoice: Boolean = false,
+        onChunk: (accumulated: String) -> Unit
+    ): String = withContext(Dispatchers.IO) {
+        val cleanBase = VoicePreferencesRepository.normalizeBaseUrl(baseUrl)
+        val payload = JSONObject()
+            .put("deviceId", deviceId)
+            .put("text", text)
+            .put("sourceLang", sourceLang)
+            .put("targetLang", targetLang)
+            .put("isLiveVoice", isLiveVoice)
+
+        val request = Request.Builder()
+            .url("$cleanBase/api/translate/stream")
+            .withAuth(accessKey)
+            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        readSseStream(request, onChunk)
+    }
+
+    private fun readSseStream(
+        request: Request,
+        onChunk: (accumulated: String) -> Unit
+    ): String {
+        httpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                val errBody = response.body?.string()
+                throw IOException(parseErrorBody(errBody, "Render server error (HTTP ${response.code})"))
+            }
+            val source = response.body?.source() ?: throw IOException("Empty response stream from server.")
+            val accumulated = StringBuilder()
+
+            while (!source.exhausted()) {
+                val line = source.readUtf8Line() ?: break
+                if (!line.startsWith("data:")) continue
+                val dataStr = line.removePrefix("data:").trim()
+                if (dataStr.isEmpty()) continue
+
+                val json = JSONObject(dataStr)
+                if (json.has("error")) {
+                    throw IOException(json.optString("error", "AI request failed on Render server."))
+                }
+                val delta = json.optString("delta")
+                if (delta.isNotEmpty()) {
+                    accumulated.append(delta)
+                    onChunk(accumulated.toString())
+                }
+                if (json.optBoolean("done", false)) {
+                    val full = json.optString("fullText")
+                    if (full.isNotBlank() && accumulated.isEmpty()) {
+                        accumulated.append(full)
+                        onChunk(full)
+                    }
+                    break
+                }
+            }
+            return accumulated.toString()
+        }
+    }
+
+    suspend fun synthesizeSpeech(
+        baseUrl: String,
+        accessKey: String,
+        text: String,
+        voice: GeminiVoiceOption
+    ): GeneratedSpeechAudio = withContext(Dispatchers.IO) {
+        val cleanBase = VoicePreferencesRepository.normalizeBaseUrl(baseUrl)
+        val payload = JSONObject()
+            .put("text", text)
+            .put("voice", voice.id)
+
+        val request = Request.Builder()
+            .url("$cleanBase/api/tts")
+            .withAuth(accessKey)
+            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        httpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                val errBody = response.body?.string()
+                throw IOException(parseErrorBody(errBody, "TTS failed on Render server (HTTP ${response.code})"))
+            }
+            val bytes = response.body?.bytes() ?: throw IOException("Empty audio response from server.")
+            val mimeType = response.header("Content-Type") ?: "audio/pcm;rate=24000"
+            GeneratedSpeechAudio(bytes = bytes, mimeType = mimeType)
+        }
+    }
+
+    fun openLiveWebSocket(
+        baseUrl: String,
+        accessKey: String,
+        deviceId: String,
+        mode: String,
+        voice: GeminiVoiceOption,
+        sourceLang: String,
+        targetLang: String,
+        listener: WebSocketListener
+    ): WebSocket {
+        val cleanBase = VoicePreferencesRepository.normalizeBaseUrl(baseUrl)
+        val wsBase = when {
+            cleanBase.startsWith("https://", ignoreCase = true) ->
+                "wss://" + cleanBase.removePrefix("https://").removePrefix("HTTPS://")
+            cleanBase.startsWith("http://", ignoreCase = true) ->
+                "ws://" + cleanBase.removePrefix("http://").removePrefix("HTTP://")
+            else -> "wss://$cleanBase"
+        }
+
+        val qs = buildString {
+            append("mode=").append(URLEncoder.encode(mode, "UTF-8"))
+            append("&voice=").append(URLEncoder.encode(voice.id, "UTF-8"))
+            append("&sourceLang=").append(URLEncoder.encode(sourceLang, "UTF-8"))
+            append("&targetLang=").append(URLEncoder.encode(targetLang, "UTF-8"))
+            append("&deviceId=").append(URLEncoder.encode(deviceId, "UTF-8"))
+        }
+
+        val request = Request.Builder()
+            .url("$wsBase/ws/live?$qs")
+            .withAuth(accessKey)
+            .build()
+
+        return httpClient.newWebSocket(request, listener)
+    }
+}

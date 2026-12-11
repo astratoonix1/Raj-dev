@@ -1,0 +1,92 @@
+<resources>
+    <string name="app_name">Raj Dev</string>
+    <string name="brand_wordmark">RAJ DEV</string>
+    <string name="brand_subtitle">LIVE AI RAJ</string>
+
+    <!-- Navigation -->
+    <string name="nav_live">Live</string>
+    <string name="nav_translate">Translate</string>
+    <string name="nav_profile">Raj Dev</string>
+
+    <!-- Live Assistant -->
+    <string name="live_status_idle">Tap orb to start Raj Dev Live</string>
+    <string name="live_status_connecting">Connecting to Raj Dev AI…</string>
+    <string name="live_status_listening">Listening · Hindi / Hinglish / English</string>
+    <string name="live_status_speaking">Speaking…</string>
+    <string name="live_status_muted">Microphone muted</string>
+    <string name="live_status_thinking">Thinking…</string>
+    <string name="action_start_live">Start Live</string>
+    <string name="action_end_live">End Live</string>
+    <string name="action_interrupt_speak">Tap to Interrupt &amp; Speak</string>
+    <string name="action_mute">Mute mic</string>
+    <string name="action_unmute">Unmute mic</string>
+    <string name="action_camera_on">Enable live camera vision</string>
+    <string name="action_camera_off">Disable live camera vision</string>
+    <string name="action_switch_camera">Switch camera lens</string>
+    <string name="action_snap_vision">Ask about this camera view</string>
+    <string name="action_send_message">Send message</string>
+    <string name="action_select_voice">Select AI voice</string>
+    <string name="action_speak_reply">Read reply aloud</string>
+    <string name="action_clear_chat">Clear conversation</string>
+    <string name="input_placeholder_live">Ask in Hindi, Hinglish, or English…</string>
+    <string name="camera_vision_live_badge">VISION LIVE</string>
+    <string name="voice_selector_title">Choose Raj Dev Voice</string>
+    <string name="voice_group_female">FEMALE VOICES</string>
+    <string name="voice_group_male">MALE VOICES</string>
+    <string name="voice_preview">Preview</string>
+    <string name="voice_active">Active</string>
+
+    <!-- Quick Prompts -->
+    <string name="chip_about_raj">Who is Raj Dev?</string>
+    <string name="chip_movie_site">Movie Website Link</string>
+    <string name="chip_hinglish">Hinglish mein baat karo</string>
+    <string name="chip_skills">Raj ke skills batao</string>
+
+    <!-- Permissions -->
+    <string name="perm_mic_title">Microphone Permission</string>
+    <string name="perm_mic_rationale">Required for real-time Raj Dev Live voice conversations and live speech translation.</string>
+    <string name="perm_camera_title">Camera Permission</string>
+    <string name="perm_camera_rationale">Required for real-time Camera Vision and visual translation.</string>
+    <string name="perm_internet_title">Internet Access</string>
+    <string name="perm_granted">Ready</string>
+    <string name="perm_grant_action">Allow</string>
+
+    <!-- Live Translator -->
+    <string name="translate_title">Live Translation</string>
+    <string name="translate_subtitle">Real-time voice &amp; text across Hindi, Hinglish, English &amp; more</string>
+    <string name="translate_source_label">From</string>
+    <string name="translate_target_label">To</string>
+    <string name="translate_swap">Swap languages</string>
+    <string name="translate_input_hint">Type or tap Live Interpreter to translate in real time…</string>
+    <string name="translate_action">Translate Now</string>
+    <string name="translate_live_start">Start Live Voice Translator</string>
+    <string name="translate_live_stop">Stop Live Translator</string>
+    <string name="translate_copy">Copy</string>
+    <string name="translate_copied">Copied to clipboard</string>
+    <string name="translate_speak">Speak</string>
+
+    <!-- Profile & Links -->
+    <string name="profile_name">Raj Dev</string>
+    <string name="profile_role">Software Developer</string>
+    <string name="profile_location">SK Paul Tila, Lumding, Assam</string>
+    <string name="profile_skills_header">TECHNICAL STACK</string>
+    <string name="profile_links_header">DIRECT LINKS &amp; CONTACT</string>
+    <string name="profile_movie_title">Raj Dev Movie Hub</string>
+    <string name="profile_movie_subtitle">Watch &amp; explore movies online</string>
+    <string name="profile_instagram_title">Instagram</string>
+    <string name="profile_instagram_handle">\@itz_dminem_official43</string>
+    <string name="profile_telegram_title">Telegram</string>
+    <string name="profile_telegram_handle">\@raj_dev_01</string>
+    <string name="profile_phone_title">Phone</string>
+    <string name="profile_phone_number">939574401</string>
+    <string name="profile_voice_header">ASSISTANT VOICE STUDIO</string>
+    <string name="profile_server_header">CLOUD SERVER &amp; MONGODB</string>
+    <string name="server_toggle_title">Use Render + MongoDB Backend</string>
+    <string name="server_url_label">Render Server URL</string>
+    <string name="server_key_label">Server Access Key</string>
+    <string name="server_test_save_action">Test &amp; Save Connection</string>
+    <string name="server_sync_mongo_action">Sync MongoDB History</string>
+    <string name="profile_permissions_header">DEVICE PERMISSIONS</string>
+    <string name="cd_brand_logo">Raj Dev brand emblem</string>
+    <string name="cd_open_link">Open external link</string>
+</resources>

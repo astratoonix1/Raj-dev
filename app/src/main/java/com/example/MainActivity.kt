@@ -1,0 +1,298 @@
+package com.example
+
+import android.graphics.Color
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Translate
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.RajDevProfile
+import com.example.ui.RajDevViewModel
+import com.example.ui.components.VoiceSelectorSheet
+import com.example.ui.screens.LiveAssistantScreen
+import com.example.ui.screens.LiveTranslateScreen
+import com.example.ui.screens.RajDevProfileScreen
+import com.example.ui.theme.RajDevTheme
+
+private enum class StudioDestination(
+    val routeId: String,
+    val labelRes: Int,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector
+) {
+    LIVE("live_assistant", R.string.nav_live, Icons.Filled.GraphicEq, Icons.Outlined.GraphicEq),
+    TRANSLATE("live_translate", R.string.nav_translate, Icons.Filled.Translate, Icons.Outlined.Translate),
+    PROFILE("raj_dev_profile", R.string.nav_profile, Icons.Filled.Person, Icons.Outlined.Person)
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        // STEP 1: Configure App Check with launch intent before any UI, ViewModel, or Firebase call.
+        configureAppCheck(this, intent)
+
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
+        )
+
+        setContent {
+            RajDevTheme(darkTheme = true) {
+                Surface(
+                    color = MaterialTheme.colorScheme.background,
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    RajDevAppRoot()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RajDevAppRoot(
+    viewModel: RajDevViewModel = viewModel()
+) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val prefs by viewModel.preferences.collectAsStateWithLifecycle()
+    val selectedVoice = RajDevProfile.findVoice(prefs.selectedVoiceId)
+
+    var currentTab by rememberSaveable { mutableStateOf(StudioDestination.LIVE) }
+    var showVoiceSheet by rememberSaveable { mutableStateOf(false) }
+
+    // Support back navigation from secondary tabs cleanly back to Live Studio
+    BackHandler(enabled = currentTab != StudioDestination.LIVE) {
+        currentTab = StudioDestination.LIVE
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useNavRail = maxWidth >= 600.dp
+
+        if (useNavRail) {
+            Scaffold(
+                containerColor = MaterialTheme.colorScheme.background,
+                contentWindowInsets = WindowInsets.safeDrawing
+            ) { innerPadding ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    NavigationRail(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier.fillMaxHeight()
+                    ) {
+                        StudioDestination.entries.forEach { dest ->
+                            val selected = currentTab == dest
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = { currentTab = dest },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                        contentDescription = stringResource(dest.labelRes)
+                                    )
+                                },
+                                label = { Text(stringResource(dest.labelRes)) },
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                ),
+                                modifier = Modifier.testTag("nav_${dest.routeId}")
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                        contentAlignment = Alignment.TopCenter
+                    ) {
+                        StudioScreenContent(
+                            currentTab = currentTab,
+                            uiState = uiState,
+                            selectedVoice = selectedVoice,
+                            prefs = prefs,
+                            viewModel = viewModel,
+                            onOpenVoiceSheet = { showVoiceSheet = true },
+                            modifier = Modifier.widthIn(max = 760.dp)
+                        )
+                    }
+                }
+            }
+        } else {
+            Scaffold(
+                containerColor = MaterialTheme.colorScheme.background,
+                contentWindowInsets = WindowInsets.safeDrawing,
+                bottomBar = {
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 0.dp
+                    ) {
+                        StudioDestination.entries.forEach { dest ->
+                            val selected = currentTab == dest
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = { currentTab = dest },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                        contentDescription = stringResource(dest.labelRes)
+                                    )
+                                },
+                                label = { Text(stringResource(dest.labelRes)) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                ),
+                                modifier = Modifier.testTag("nav_${dest.routeId}")
+                            )
+                        }
+                    }
+                }
+            ) { innerPadding ->
+                StudioScreenContent(
+                    currentTab = currentTab,
+                    uiState = uiState,
+                    selectedVoice = selectedVoice,
+                    prefs = prefs,
+                    viewModel = viewModel,
+                    onOpenVoiceSheet = { showVoiceSheet = true },
+                    modifier = Modifier.padding(innerPadding)
+                )
+            }
+        }
+    }
+
+    if (showVoiceSheet) {
+        VoiceSelectorSheet(
+            selectedVoice = selectedVoice,
+            previewingVoiceId = uiState.previewingVoiceId,
+            voiceError = uiState.voiceError,
+            onSelectVoice = { voice ->
+                viewModel.selectVoice(voice)
+                showVoiceSheet = false
+            },
+            onPreviewVoice = { voice -> viewModel.previewVoice(voice) },
+            onDismiss = {
+                viewModel.dismissVoiceError()
+                showVoiceSheet = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun StudioScreenContent(
+    currentTab: StudioDestination,
+    uiState: com.example.ui.RajDevUiState,
+    selectedVoice: com.example.data.GeminiVoiceOption,
+    prefs: com.example.data.UserStudioPreferences,
+    viewModel: RajDevViewModel,
+    onOpenVoiceSheet: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    when (currentTab) {
+        StudioDestination.LIVE -> LiveAssistantScreen(
+            uiState = uiState,
+            selectedVoice = selectedVoice,
+            onToggleLive = viewModel::toggleAssistantLive,
+            onInterruptAndSpeak = viewModel::interruptModelAndListen,
+            onToggleMute = viewModel::toggleMuteLive,
+            onSetCameraEnabled = viewModel::setCameraEnabled,
+            onToggleCameraLens = viewModel::toggleCameraLens,
+            onCameraFrame = viewModel::onCameraFrameCaptured,
+            onSnapAndAsk = viewModel::snapAndAnalyzeCamera,
+            onSendPrompt = { viewModel.sendAssistantPrompt(it) },
+            onSpeakMessage = viewModel::speakMessage,
+            onOpenVoiceSheet = onOpenVoiceSheet,
+            onClearChat = viewModel::clearConversation,
+            onDismissError = viewModel::dismissAssistantError,
+            modifier = modifier
+        )
+
+        StudioDestination.TRANSLATE -> LiveTranslateScreen(
+            uiState = uiState,
+            selectedVoice = selectedVoice,
+            onSourceLangChange = viewModel::setSourceLanguage,
+            onTargetLangChange = viewModel::setTargetLanguage,
+            onSwapLanguages = viewModel::swapTranslationLanguages,
+            onInputChange = viewModel::updateTranslatorInput,
+            onTranslateText = viewModel::translateCurrentText,
+            onToggleLiveTranslator = viewModel::toggleTranslatorLive,
+            onInterruptAndSpeak = viewModel::interruptModelAndListen,
+            onSpeakTranslation = viewModel::speakTranslation,
+            onOpenVoiceSheet = onOpenVoiceSheet,
+            onDismissError = viewModel::dismissTranslatorError,
+            modifier = modifier
+        )
+
+        StudioDestination.PROFILE -> RajDevProfileScreen(
+            selectedVoice = selectedVoice,
+            previewingVoiceId = uiState.previewingVoiceId,
+            autoSpeakReplies = prefs.autoSpeakReplies,
+            useCustomBackend = prefs.useCustomBackend,
+            backendUrl = prefs.backendUrl,
+            backendAccessKey = prefs.backendAccessKey,
+            isTestingBackend = uiState.isTestingBackend,
+            backendStatusMessage = uiState.backendStatusMessage,
+            backendStatusOk = uiState.backendStatusOk,
+            isSyncingMongoHistory = uiState.isSyncingMongoHistory,
+            onSelectVoice = viewModel::selectVoice,
+            onPreviewVoice = viewModel::previewVoice,
+            onAutoSpeakChange = viewModel::setAutoSpeak,
+            onSaveAndTestBackend = viewModel::saveAndTestBackend,
+            onSyncMongoHistory = { viewModel.syncHistoryFromMongoDb() },
+            modifier = modifier
+        )
+    }
+}

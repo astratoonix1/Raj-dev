@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: rajdev-live-ai-backend
+    runtime: node
+    rootDir: backend
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: MONGODB_URI
+        sync: false
+      - key: MONGODB_DB
+        value: rajdev_ai
+      - key: APP_ACCESS_KEY
+        generateValue: true

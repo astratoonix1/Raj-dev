@@ -1,0 +1,6 @@
+{
+  "name": "Raj Dev",
+  "description": "Personal AI assistant built by Raj Dev with real-time voice, camera vision, live translation, and multi-voice support in Hindi, Hinglish, and English.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
