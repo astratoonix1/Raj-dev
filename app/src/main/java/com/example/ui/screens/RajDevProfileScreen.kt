@@ -1,10 +1,12 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.app.TimePickerDialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -31,8 +33,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AccessAlarm
 import androidx.compose.material.icons.filled.AlternateEmail
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CameraAlt
@@ -41,9 +45,12 @@ import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Visibility
@@ -62,12 +69,17 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -108,20 +120,50 @@ fun RajDevProfileScreen(
     appUpdate: AppUpdateInfo = AppUpdateInfo(),
     isCheckingUpdate: Boolean = false,
     updateNotice: String? = null,
+    backupApiKey: String = "",
+    isTestingBackupKey: Boolean = false,
+    backupKeyStatus: String? = null,
+    backupKeyOk: Boolean = false,
+    activeAlarmSummary: String? = null,
     onSelectVoice: (GeminiVoiceOption) -> Unit,
     onPreviewVoice: (GeminiVoiceOption) -> Unit,
     onAutoSpeakChange: (Boolean) -> Unit,
     onSaveAndTestBackend: (Boolean, String, String) -> Unit,
     onSyncMongoHistory: () -> Unit,
     onCheckUpdate: () -> Unit = {},
+    onSaveBackupApiKey: (String) -> Unit = {},
+    onOpenCodeStudio: () -> Unit = {},
+    onScheduleAlarm: (Int, Int, String) -> Unit = { _, _, _ -> },
+    onClearAlarm: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var permissionRefreshTick by remember { mutableIntStateOf(0) }
     var serverUrlInput by remember { mutableStateOf(backendUrl) }
     var serverKeyInput by remember { mutableStateOf(backendAccessKey) }
     var showAccessKey by remember { mutableStateOf(false) }
     var showAdvancedConnection by remember { mutableStateOf(false) }
+    var apiTokenInput by remember(backupApiKey) { mutableStateOf(backupApiKey) }
+    var showApiToken by remember { mutableStateOf(false) }
+    var istNowText by remember { mutableStateOf(DeviceActionHelper.getFormattedLocalDateTime()) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            istNowText = DeviceActionHelper.getFormattedLocalDateTime()
+            delay(15_000L)
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                permissionRefreshTick++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(backendUrl) {
         if (backendUrl.isNotBlank()) {
@@ -140,6 +182,12 @@ fun RajDevProfileScreen(
     val cameraGranted = remember(permissionRefreshTick) {
         ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
     }
+    val notificationsGranted = remember(permissionRefreshTick) {
+        DeviceActionHelper.hasNotificationPermission(context)
+    }
+    val exactAlarmGranted = remember(permissionRefreshTick) {
+        DeviceActionHelper.canScheduleExactAlarms(context)
+    }
 
     val micPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -149,6 +197,18 @@ fun RajDevProfileScreen(
 
     val cameraPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
+    ) {
+        permissionRefreshTick++
+    }
+
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        permissionRefreshTick++
+    }
+
+    val allPermsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
     ) {
         permissionRefreshTick++
     }
@@ -294,6 +354,302 @@ fun RajDevProfileScreen(
                         contentDescription = stringResource(R.string.cd_open_link),
                         tint = MaterialTheme.colorScheme.secondary
                     )
+                }
+            }
+        }
+
+        // IST Clock (Asia/Kolkata) & Alarm Card
+        item {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AccessAlarm,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.settings_ist_alarm_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = istNowText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.tertiary
+                            )
+                        }
+                    }
+
+                    if (!activeAlarmSummary.isNullOrBlank()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Active: $activeAlarmSummary",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                FilledTonalButton(
+                                    onClick = onClearAlarm,
+                                    modifier = Modifier.testTag("profile_clear_alarm_button")
+                                ) {
+                                    Text(stringResource(R.string.action_cancel_alarm), style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                if (!notificationsGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                                val (istH, istM) = DeviceActionHelper.getCurrentIstHourMinute()
+                                TimePickerDialog(
+                                    context,
+                                    { _, hourOfDay, minute ->
+                                        onScheduleAlarm(hourOfDay, minute, "Raj Dev Alarm")
+                                    },
+                                    istH,
+                                    istM,
+                                    false
+                                ).show()
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("profile_set_alarm_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Schedule,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(stringResource(R.string.action_set_alarm))
+                        }
+
+                        if (!exactAlarmGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            FilledTonalButton(
+                                onClick = { DeviceActionHelper.openExactAlarmSettings(context) },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.testTag("profile_exact_alarm_perm_button")
+                            ) {
+                                Text("Allow Exact")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 10,000-Line Code Studio Shortcut Card
+        item {
+            Surface(
+                onClick = onOpenCodeStudio,
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("profile_open_code_studio_card")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.primary)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Code,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.code_studio_title),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = stringResource(R.string.code_studio_subtitle),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = stringResource(R.string.code_studio_title),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        }
+
+        // Direct API Token / Backup Key Card (Used FIRST across Chat, Code Studio & Translate)
+        item {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                border = BorderStroke(
+                    width = if (backupApiKey.isNotBlank()) 1.5.dp else 1.dp,
+                    color = if (backupApiKey.isNotBlank() && backupKeyOk) MaterialTheme.colorScheme.tertiary
+                    else MaterialTheme.colorScheme.secondary.copy(alpha = 0.65f)
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Key,
+                            contentDescription = null,
+                            tint = if (backupApiKey.isNotBlank() && backupKeyOk) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.settings_backup_key_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (backupApiKey.isNotBlank()) {
+                                    "Custom token active · prioritized first"
+                                } else {
+                                    stringResource(R.string.settings_backup_key_subtitle)
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (backupApiKey.isNotBlank()) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = apiTokenInput,
+                        onValueChange = { apiTokenInput = it },
+                        label = { Text("Paste API Token") },
+                        singleLine = true,
+                        visualTransformation = if (showApiToken) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showApiToken = !showApiToken }) {
+                                Icon(
+                                    imageVector = if (showApiToken) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = if (showApiToken) "Hide token" else "Show token"
+                                )
+                            }
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = MaterialTheme.colorScheme.primary,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                            focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("profile_api_token_input")
+                    )
+
+                    if (!backupKeyStatus.isNullOrBlank()) {
+                        Surface(
+                            color = if (backupKeyOk) MaterialTheme.colorScheme.tertiary.copy(alpha = 0.14f)
+                            else MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = backupKeyStatus,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (backupKeyOk) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = { onSaveBackupApiKey(apiTokenInput.trim()) },
+                            enabled = !isTestingBackupKey,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("profile_save_api_token_button")
+                        ) {
+                            if (isTestingBackupKey) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                            }
+                            Text(stringResource(R.string.action_test_save_token))
+                        }
+                        if (backupApiKey.isNotBlank() || apiTokenInput.isNotBlank()) {
+                            FilledTonalButton(
+                                onClick = {
+                                    apiTokenInput = ""
+                                    onSaveBackupApiKey("")
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.testTag("profile_clear_api_token_button")
+                            ) {
+                                Text("Clear")
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -742,13 +1098,36 @@ fun RajDevProfileScreen(
             }
         }
 
-        // Device Permissions Status
+        // Device Permissions Status (Mic, Camera, Notifications, Exact Alarms, Internet)
         item {
-            Text(
-                text = stringResource(R.string.profile_permissions_header),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = stringResource(R.string.profile_permissions_header),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                if (!micGranted || !cameraGranted || !notificationsGranted) {
+                    FilledTonalButton(
+                        onClick = {
+                            val list = mutableListOf(
+                                Manifest.permission.RECORD_AUDIO,
+                                Manifest.permission.CAMERA
+                            )
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                list.add(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                            allPermsLauncher.launch(list.toTypedArray())
+                        },
+                        modifier = Modifier.testTag("perm_grant_all_button")
+                    ) {
+                        Text(stringResource(R.string.perm_grant_all), style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
             Spacer(modifier = Modifier.height(8.dp))
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 PermissionStatusRow(
@@ -766,6 +1145,31 @@ fun RajDevProfileScreen(
                     isGranted = cameraGranted,
                     testTag = "perm_camera_button",
                     onRequest = { cameraPermLauncher.launch(Manifest.permission.CAMERA) }
+                )
+                PermissionStatusRow(
+                    icon = Icons.Filled.Notifications,
+                    title = stringResource(R.string.perm_notifications_title),
+                    description = stringResource(R.string.perm_notifications_rationale),
+                    isGranted = notificationsGranted,
+                    testTag = "perm_notifications_button",
+                    onRequest = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    }
+                )
+                PermissionStatusRow(
+                    icon = Icons.Filled.AccessAlarm,
+                    title = stringResource(R.string.perm_exact_alarm_title),
+                    description = stringResource(R.string.perm_exact_alarm_rationale),
+                    isGranted = exactAlarmGranted,
+                    testTag = "perm_exact_alarm_button",
+                    onRequest = {
+                        val opened = DeviceActionHelper.openExactAlarmSettings(context)
+                        if (!opened) {
+                            Toast.makeText(context, "Exact alarm settings are unavailable on this device.", Toast.LENGTH_SHORT).show()
+                        }
+                    }
                 )
                 PermissionStatusRow(
                     icon = Icons.Filled.Wifi,

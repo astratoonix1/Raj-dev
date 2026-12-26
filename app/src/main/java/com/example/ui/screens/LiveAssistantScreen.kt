@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -106,6 +107,8 @@ import com.example.ui.RajDevUiState
 import com.example.ui.components.AsciiPortraitFrame
 import com.example.ui.components.CameraVisionView
 import com.example.ui.components.ClickableMessageText
+import com.example.util.DeviceActionHelper
+import kotlinx.coroutines.delay
 
 @Composable
 fun LiveAssistantScreen(
@@ -166,6 +169,27 @@ fun LiveAssistantScreen(
             } else {
                 Toast.makeText(context, "Could not load selected image.", Toast.LENGTH_SHORT).show()
             }
+        }
+    }
+
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { }
+
+    var istClockText by remember { mutableStateOf(DeviceActionHelper.getCurrentIstTimeShort()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            istClockText = DeviceActionHelper.getCurrentIstTimeShort()
+            delay(30_000L)
+        }
+    }
+
+    LaunchedEffect(uiState.needsAlarmPermissions) {
+        if (uiState.needsAlarmPermissions &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !DeviceActionHelper.hasNotificationPermission(context)
+        ) {
+            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
 
@@ -284,7 +308,7 @@ fun LiveAssistantScreen(
                     color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
-                    text = stringResource(R.string.brand_subtitle),
+                    text = "${stringResource(R.string.brand_subtitle)} · $istClockText",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary
                 )

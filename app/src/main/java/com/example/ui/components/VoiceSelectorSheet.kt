@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import android.app.TimePickerDialog
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -18,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.AccessAlarm
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Code
@@ -27,6 +29,7 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SystemUpdate
@@ -83,6 +86,10 @@ fun VoiceSelectorSheet(
     autoSpeakReplies: Boolean,
     useCustomBackend: Boolean,
     backupApiKey: String = "",
+    isTestingBackupKey: Boolean = false,
+    backupKeyStatus: String? = null,
+    backupKeyOk: Boolean = false,
+    activeAlarmSummary: String? = null,
     appUpdate: AppUpdateInfo = AppUpdateInfo(),
     isCheckingUpdate: Boolean = false,
     updateNotice: String? = null,
@@ -92,6 +99,8 @@ fun VoiceSelectorSheet(
     onOpenGamesHub: () -> Unit = {},
     onOpenCodeStudio: () -> Unit = {},
     onSaveBackupApiKey: (String) -> Unit = {},
+    onScheduleAlarm: (Int, Int, String) -> Unit = { _, _, _ -> },
+    onClearAlarm: () -> Unit = {},
     onCheckUpdate: () -> Unit = {},
     onClearAllLocalData: () -> Unit = {},
     onDismiss: () -> Unit
@@ -99,7 +108,7 @@ fun VoiceSelectorSheet(
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var moreOptionsExpanded by rememberSaveable { mutableStateOf(true) }
-    var backupKeyExpanded by rememberSaveable { mutableStateOf(false) }
+    var backupKeyExpanded by rememberSaveable { mutableStateOf(true) }
     var backupKeyInput by remember(backupApiKey) { mutableStateOf(backupApiKey) }
     var showBackupKey by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
@@ -370,6 +379,81 @@ fun VoiceSelectorSheet(
                                 }
                             }
 
+                            // Quick IST Clock & Set Alarm Card
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.AccessAlarm,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = stringResource(R.string.settings_ist_alarm_title),
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Text(
+                                                text = DeviceActionHelper.getCurrentIstTimeShort() +
+                                                    (if (!activeAlarmSummary.isNullOrBlank()) " · Alarm: $activeAlarmSummary" else " · Asia/Kolkata"),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.tertiary
+                                            )
+                                        }
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(
+                                            onClick = {
+                                                val (istH, istM) = DeviceActionHelper.getCurrentIstHourMinute()
+                                                TimePickerDialog(
+                                                    context,
+                                                    { _, hourOfDay, minute ->
+                                                        onScheduleAlarm(hourOfDay, minute, "Raj Dev Alarm")
+                                                    },
+                                                    istH,
+                                                    istM,
+                                                    false
+                                                ).show()
+                                            },
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("settings_set_alarm_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Schedule,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(stringResource(R.string.action_set_alarm), style = MaterialTheme.typography.labelMedium)
+                                        }
+                                        if (!activeAlarmSummary.isNullOrBlank()) {
+                                            FilledTonalButton(
+                                                onClick = onClearAlarm,
+                                                shape = RoundedCornerShape(10.dp)
+                                            ) {
+                                                Text(stringResource(R.string.action_cancel_alarm), style = MaterialTheme.typography.labelMedium)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
                             // App Update Card (Driven by Backend Env Var APP_UPDATE_URL)
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
@@ -534,18 +618,39 @@ fun VoiceSelectorSheet(
                                                     .fillMaxWidth()
                                                     .testTag("settings_backup_key_input")
                                             )
+                                            if (!backupKeyStatus.isNullOrBlank()) {
+                                                Surface(
+                                                    color = if (backupKeyOk) MaterialTheme.colorScheme.tertiary.copy(alpha = 0.14f)
+                                                    else MaterialTheme.colorScheme.errorContainer,
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Text(
+                                                        text = backupKeyStatus,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = if (backupKeyOk) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onErrorContainer,
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                                    )
+                                                }
+                                            }
                                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                 Button(
-                                                    onClick = {
-                                                        onSaveBackupApiKey(backupKeyInput.trim())
-                                                        Toast.makeText(context, "Backup key updated", Toast.LENGTH_SHORT).show()
-                                                    },
+                                                    onClick = { onSaveBackupApiKey(backupKeyInput.trim()) },
+                                                    enabled = !isTestingBackupKey,
                                                     shape = RoundedCornerShape(10.dp),
                                                     modifier = Modifier
                                                         .weight(1f)
                                                         .testTag("settings_save_backup_key_button")
                                                 ) {
-                                                    Text("Save Key", style = MaterialTheme.typography.labelMedium)
+                                                    if (isTestingBackupKey) {
+                                                        CircularProgressIndicator(
+                                                            strokeWidth = 2.dp,
+                                                            color = MaterialTheme.colorScheme.onPrimary,
+                                                            modifier = Modifier.size(14.dp)
+                                                        )
+                                                        Spacer(modifier = Modifier.width(6.dp))
+                                                    }
+                                                    Text(stringResource(R.string.action_test_save_token), style = MaterialTheme.typography.labelMedium)
                                                 }
                                                 if (backupApiKey.isNotBlank() || backupKeyInput.isNotBlank()) {
                                                     FilledTonalButton(

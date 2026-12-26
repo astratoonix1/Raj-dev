@@ -8,11 +8,14 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -20,16 +23,21 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.ClearAll
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.FormatListNumbered
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
@@ -48,6 +56,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,12 +65,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -75,12 +87,14 @@ private const val MAX_CODE_LINES = 10_000
 private val CODE_LANGUAGES = listOf("Kotlin", "Python", "JavaScript", "HTML/CSS", "C/C++", "JSON", "Auto")
 
 /**
- * Device-local 10,000-line Code Studio editor saved under filesDir/code_studio/.
- * Cleared automatically when the user runs Clear Local Data or Android Clear Data.
+ * Fast device-local 10,000-line Code Studio IDE saved under filesDir/code_studio/.
+ * Uses a single memoized line-number gutter synchronized with vertical scrolling so
+ * large files stay smooth on mobile devices.
  */
 @Composable
 fun CodeStudioScreen(
     isAiBusy: Boolean,
+    hasCustomApiToken: Boolean = false,
     onRequestAiAssist: suspend (language: String, instruction: String, codeContext: String) -> Result<String>,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
@@ -102,10 +116,37 @@ fun CodeStudioScreen(
     var aiError by remember { mutableStateOf<String?>(null) }
     var showNewFileDialog by remember { mutableStateOf(false) }
     var newFileNameInput by remember { mutableStateOf("") }
+    var showJumpDialog by remember { mutableStateOf(false) }
+    var jumpLineInput by remember { mutableStateOf("") }
+    var showClearConfirm by remember { mutableStateOf(false) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
 
-    val lineCount = remember(codeText) {
-        if (codeText.isEmpty()) 1 else codeText.count { it == '\n' } + 1
+    val editorVerticalScroll = rememberScrollState()
+    val editorHorizontalScroll = rememberScrollState()
+
+    val lineCount by remember {
+        derivedStateOf {
+            if (codeText.isEmpty()) 1 else codeText.count { it == '\n' } + 1
+        }
+    }
+
+    // Build a single text block for the gutter instead of creating 10,000 separate Composables.
+    val gutterText = remember(lineCount) {
+        buildString(lineCount * 6) {
+            for (i in 1..lineCount) {
+                if (i > 1) append('\n')
+                append(i)
+            }
+        }
+    }
+
+    val gutterWidth = remember(lineCount) {
+        when {
+            lineCount >= 10_000 -> 50.dp
+            lineCount >= 1_000 -> 44.dp
+            lineCount >= 100 -> 36.dp
+            else -> 28.dp
+        }
     }
 
     fun loadFileListAndEnsureDefault() {
@@ -145,17 +186,22 @@ fun CodeStudioScreen(
     }
 
     fun enforceLineCap(raw: String): Pair<String, Boolean> {
-        val lines = raw.split('\n')
-        return if (lines.size > MAX_CODE_LINES) {
-            lines.take(MAX_CODE_LINES).joinToString("\n") to true
-        } else {
-            raw to false
+        var newlines = 0
+        for (i in raw.indices) {
+            if (raw[i] == '\n') {
+                newlines++
+                if (newlines >= MAX_CODE_LINES) {
+                    return raw.substring(0, i) to true
+                }
+            }
         }
+        return raw to false
     }
 
     fun saveActiveFile(showToast: Boolean = true) {
         scope.launch {
             val (capped, wasTrimmed) = enforceLineCap(codeText)
+            val savedLines = if (capped.isEmpty()) 1 else capped.count { it == '\n' } + 1
             withContext(Dispatchers.IO) {
                 File(studioDir, sanitizeFileName(activeFileName)).writeText(capped)
             }
@@ -163,7 +209,7 @@ fun CodeStudioScreen(
                 codeText = capped
                 statusBanner = "Trimmed to the 10,000-line workspace limit."
             } else {
-                statusBanner = "Saved $activeFileName locally ($lineCount lines)"
+                statusBanner = "Saved $activeFileName locally ($savedLines lines)"
             }
             if (showToast) {
                 Toast.makeText(context, "Saved $activeFileName", Toast.LENGTH_SHORT).show()
@@ -180,6 +226,8 @@ fun CodeStudioScreen(
             codeText = content
             selectedLanguage = inferLanguageFromName(name)
             statusBanner = null
+            editorVerticalScroll.scrollTo(0)
+            editorHorizontalScroll.scrollTo(0)
         }
     }
 
@@ -194,14 +242,14 @@ fun CodeStudioScreen(
         modifier = modifier
             .fillMaxSize()
             .imePadding()
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Top Header Bar
+        // Top IDE Header Bar
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             IconButton(
                 onClick = onBack,
@@ -217,8 +265,9 @@ fun CodeStudioScreen(
                 imageVector = Icons.Filled.Code,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(22.dp)
+                modifier = Modifier.size(20.dp)
             )
+            Spacer(modifier = Modifier.width(6.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = stringResource(R.string.code_studio_title),
@@ -229,9 +278,30 @@ fun CodeStudioScreen(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "$lineCount / 10,000 lines · Device Local",
+                    text = "$lineCount / 10,000 lines${if (hasCustomApiToken) " · Custom Token Active" else " · Local"}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (lineCount >= MAX_CODE_LINES) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                    color = if (lineCount >= MAX_CODE_LINES) {
+                        MaterialTheme.colorScheme.error
+                    } else if (hasCustomApiToken) {
+                        MaterialTheme.colorScheme.tertiary
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            IconButton(
+                onClick = {
+                    jumpLineInput = ""
+                    showJumpDialog = true
+                },
+                modifier = Modifier.testTag("code_studio_jump_line_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.FormatListNumbered,
+                    contentDescription = "Jump to line",
+                    tint = MaterialTheme.colorScheme.primary
                 )
             }
             IconButton(
@@ -269,7 +339,7 @@ fun CodeStudioScreen(
             }
         }
 
-        // File Tabs Strip + New/Delete
+        // File Tabs Strip + New / Clear / Delete
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -306,6 +376,18 @@ fun CodeStudioScreen(
                 )
                 Spacer(modifier = Modifier.width(4.dp))
                 Text("New", style = MaterialTheme.typography.labelMedium)
+            }
+            if (codeText.isNotEmpty()) {
+                IconButton(
+                    onClick = { showClearConfirm = true },
+                    modifier = Modifier.testTag("code_clear_file_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.ClearAll,
+                        contentDescription = "Clear editor content",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
             if (fileNames.size > 1) {
                 IconButton(
@@ -346,41 +428,85 @@ fun CodeStudioScreen(
             )
         }
 
-        // Large 10,000-line Monospace Editor
-        OutlinedTextField(
-            value = codeText,
-            onValueChange = { updated ->
-                val (capped, trimmed) = enforceLineCap(updated)
-                codeText = capped
-                if (trimmed) {
-                    statusBanner = "Maximum 10,000 lines reached for this page."
-                }
-            },
-            placeholder = {
-                Text(
-                    "Write or paste up to 10,000 lines of code here…",
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 13.sp
-                )
-            },
-            textStyle = TextStyle(
-                fontFamily = FontFamily.Monospace,
-                fontSize = 13.sp,
-                lineHeight = 19.sp,
-                color = MaterialTheme.colorScheme.onSurface
-            ),
+        // Synchronized 10,000-Line IDE Editor (Single Gutter Text + Horizontal Code Scroll)
+        Surface(
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
             shape = RoundedCornerShape(16.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = MaterialTheme.colorScheme.primary,
-                unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-                focusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                unfocusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
-            ),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.85f)),
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .testTag("code_editor_input")
-        )
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(editorVerticalScroll)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(gutterWidth)
+                        .fillMaxHeight()
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
+                        .padding(start = 4.dp, end = 6.dp, top = 12.dp, bottom = 24.dp)
+                ) {
+                    Text(
+                        text = gutterText,
+                        style = TextStyle(
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            lineHeight = 19.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                            textAlign = TextAlign.End
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(editorHorizontalScroll)
+                        .padding(start = 10.dp, end = 16.dp, top = 12.dp, bottom = 24.dp)
+                ) {
+                    BasicTextField(
+                        value = codeText,
+                        onValueChange = { updated ->
+                            val (capped, trimmed) = enforceLineCap(updated)
+                            codeText = capped
+                            if (trimmed) {
+                                statusBanner = "Maximum 10,000 lines reached for this page."
+                            }
+                        },
+                        textStyle = TextStyle(
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            lineHeight = 19.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        decorationBox = { innerTextField ->
+                            Box(modifier = Modifier.widthIn(min = 280.dp)) {
+                                if (codeText.isEmpty()) {
+                                    Text(
+                                        text = "Write or paste up to 10,000 lines of code here…",
+                                        style = TextStyle(
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 12.sp,
+                                            lineHeight = 19.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                        )
+                                    )
+                                }
+                                innerTextField()
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("code_editor_input")
+                    )
+                }
+            }
+        }
 
         // AI Result Panel (when available)
         AnimatedVisibility(visible = !aiError.isNullOrBlank() || !aiResult.isNullOrBlank()) {
@@ -408,7 +534,7 @@ fun CodeStudioScreen(
                     } else {
                         val output = aiResult.orEmpty()
                         Text(
-                            text = "AI Suggestion",
+                            text = "AI Code Suggestion",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary
@@ -434,6 +560,7 @@ fun CodeStudioScreen(
                                     )
                                     codeText = capped
                                     aiResult = null
+                                    saveActiveFile(false)
                                 }
                             ) {
                                 Text("Append", style = MaterialTheme.typography.labelMedium)
@@ -443,6 +570,7 @@ fun CodeStudioScreen(
                                     val (capped, _) = enforceLineCap(stripMarkdownFence(output))
                                     codeText = capped
                                     aiResult = null
+                                    saveActiveFile(false)
                                 }
                             ) {
                                 Text("Replace", style = MaterialTheme.typography.labelMedium)
@@ -458,7 +586,7 @@ fun CodeStudioScreen(
 
         // AI Coding Assist Dock
         Surface(
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
             shape = RoundedCornerShape(18.dp),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
             modifier = Modifier.fillMaxWidth()
@@ -505,7 +633,7 @@ fun CodeStudioScreen(
                                 aiResult = text
                                 aiInstruction = ""
                             }.onFailure { err ->
-                                aiError = err.localizedMessage ?: "Code assist failed."
+                                aiError = err.localizedMessage ?: "Code assist failed. Check your API token in Raj Dev Profile."
                             }
                         }
                     },
@@ -568,6 +696,72 @@ fun CodeStudioScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showNewFileDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showJumpDialog) {
+        AlertDialog(
+            onDismissRequest = { showJumpDialog = false },
+            title = { Text("Jump to Line") },
+            text = {
+                OutlinedTextField(
+                    value = jumpLineInput,
+                    onValueChange = { input -> jumpLineInput = input.filter { it.isDigit() }.take(5) },
+                    label = { Text("Line number (1 – $lineCount)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val target = jumpLineInput.toIntOrNull()?.coerceIn(1, lineCount) ?: 1
+                        showJumpDialog = false
+                        scope.launch {
+                            val ratio = if (lineCount <= 1) 0f else (target - 1).toFloat() / (lineCount - 1).toFloat()
+                            val targetPx = (editorVerticalScroll.maxValue * ratio).toInt()
+                            editorVerticalScroll.animateScrollTo(targetPx)
+                            statusBanner = "Jumped to line $target of $lineCount"
+                        }
+                    }
+                ) {
+                    Text("Go")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showJumpDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            title = { Text("Clear $activeFileName?") },
+            text = { Text("This clears the current editor content. Remember to save if you want to overwrite the saved file.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearConfirm = false
+                        codeText = ""
+                        statusBanner = "Editor cleared."
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    Text("Clear")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirm = false }) {
                     Text("Cancel")
                 }
             }

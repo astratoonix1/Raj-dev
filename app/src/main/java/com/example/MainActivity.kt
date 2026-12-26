@@ -161,6 +161,7 @@ private fun RajDevAppRoot(
         ) { innerPadding ->
             CodeStudioScreen(
                 isAiBusy = uiState.isCodeBusy,
+                hasCustomApiToken = prefs.backupApiKey.isNotBlank(),
                 onRequestAiAssist = { language, instruction, codeContext ->
                     viewModel.assistCodeStudio(language, instruction, codeContext)
                 },
@@ -239,6 +240,7 @@ private fun RajDevAppRoot(
                                 )
                             },
                             onOpenVoiceSheet = { showVoiceSheet = true },
+                            onOpenCodeStudio = { showCodeStudio = true },
                             modifier = Modifier.widthIn(max = 760.dp)
                         )
                     }
@@ -292,6 +294,7 @@ private fun RajDevAppRoot(
                         )
                     },
                     onOpenVoiceSheet = { showVoiceSheet = true },
+                    onOpenCodeStudio = { showCodeStudio = true },
                     modifier = Modifier.padding(innerPadding)
                 )
             }
@@ -306,6 +309,10 @@ private fun RajDevAppRoot(
             autoSpeakReplies = prefs.autoSpeakReplies,
             useCustomBackend = prefs.useCustomBackend,
             backupApiKey = prefs.backupApiKey,
+            isTestingBackupKey = uiState.isTestingBackupKey,
+            backupKeyStatus = uiState.backupKeyStatus,
+            backupKeyOk = uiState.backupKeyOk,
+            activeAlarmSummary = uiState.activeAlarmSummary,
             appUpdate = uiState.appUpdate,
             isCheckingUpdate = uiState.isCheckingUpdate,
             updateNotice = uiState.updateNotice,
@@ -325,7 +332,9 @@ private fun RajDevAppRoot(
                 showVoiceSheet = false
                 showCodeStudio = true
             },
-            onSaveBackupApiKey = viewModel::saveBackupApiKey,
+            onSaveBackupApiKey = viewModel::testAndSaveBackupApiKey,
+            onScheduleAlarm = viewModel::scheduleManualAlarm,
+            onClearAlarm = viewModel::clearSavedAlarm,
             onCheckUpdate = viewModel::refreshAppUpdate,
             onClearAllLocalData = viewModel::clearAllLocalData,
             onDismiss = {
@@ -346,6 +355,7 @@ private fun StudioScreenContent(
     viewModel: RajDevViewModel,
     onSaveToVault: (String) -> Unit,
     onOpenVoiceSheet: () -> Unit,
+    onOpenCodeStudio: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     when (currentTab) {
@@ -400,12 +410,21 @@ private fun StudioScreenContent(
             appUpdate = uiState.appUpdate,
             isCheckingUpdate = uiState.isCheckingUpdate,
             updateNotice = uiState.updateNotice,
+            backupApiKey = prefs.backupApiKey,
+            isTestingBackupKey = uiState.isTestingBackupKey,
+            backupKeyStatus = uiState.backupKeyStatus,
+            backupKeyOk = uiState.backupKeyOk,
+            activeAlarmSummary = uiState.activeAlarmSummary,
             onSelectVoice = viewModel::selectVoice,
             onPreviewVoice = viewModel::previewVoice,
             onAutoSpeakChange = viewModel::setAutoSpeak,
             onSaveAndTestBackend = viewModel::saveAndTestBackend,
             onSyncMongoHistory = { viewModel.syncHistoryFromMongoDb() },
             onCheckUpdate = viewModel::refreshAppUpdate,
+            onSaveBackupApiKey = viewModel::testAndSaveBackupApiKey,
+            onOpenCodeStudio = onOpenCodeStudio,
+            onScheduleAlarm = viewModel::scheduleManualAlarm,
+            onClearAlarm = viewModel::clearSavedAlarm,
             modifier = modifier
         )
     }

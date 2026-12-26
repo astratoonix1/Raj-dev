@@ -145,9 +145,14 @@ function extractOptionalUserApiKey(req) {
 
 function getRequestApiKeys(req) {
   const userKey = extractOptionalUserApiKey(req);
-  const pool = [...SERVER_API_KEYS];
-  if (userKey && !pool.includes(userKey)) {
+  const pool = [];
+  if (userKey) {
     pool.push(userKey);
+  }
+  for (const key of SERVER_API_KEYS) {
+    if (key && !pool.includes(key)) {
+      pool.push(key);
+    }
   }
   return pool;
 }
@@ -157,10 +162,28 @@ function isQuotaError(err) {
   return msg.includes('429') || msg.includes('quota') || msg.includes('resource_exhausted') || msg.includes('rate limit');
 }
 
+function formatIstDateTime() {
+  try {
+    const formatter = new Intl.DateTimeFormat('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      weekday: 'long',
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    });
+    return `${formatter.format(new Date())} IST (Asia/Kolkata)`;
+  } catch {
+    return `${new Date().toISOString()} (Asia/Kolkata)`;
+  }
+}
+
 function buildSystemInstructionWithTime(baseInstruction, reqLocalTime) {
-  const cleanTime = sanitizeString(reqLocalTime, 100);
-  const timeText = cleanTime || new Date().toISOString();
-  return `${baseInstruction}\n\nCURRENT DEVICE DATE & TIME: ${timeText}\nWhen asked for the current time, date, or day, answer accurately using this value.`;
+  const cleanTime = sanitizeString(reqLocalTime, 120);
+  const timeText = cleanTime || formatIstDateTime();
+  return `${baseInstruction}\n\nCURRENT DATE & TIME (Asia/Kolkata IST): ${timeText}\nWhen asked for the current time, date, day, or timezone, always answer accurately using Asia/Kolkata (IST).`;
 }
 
 let mongoClient = null;

@@ -42,8 +42,13 @@
     <string name="settings_app_update_subtitle">Check for the latest release from your cloud service</string>
     <string name="action_check_update">Check Update</string>
     <string name="action_download_update">Download Update</string>
-    <string name="settings_backup_key_title">Backup API Key</string>
-    <string name="settings_backup_key_subtitle">Auto-switch if primary quota runs out</string>
+    <string name="settings_backup_key_title">API Token / Backup Key</string>
+    <string name="settings_backup_key_subtitle">Used directly first for Chat, Code Studio &amp; Translate</string>
+    <string name="action_test_save_token">Test &amp; Save Token</string>
+    <string name="settings_ist_alarm_title">IST Clock &amp; Alarm</string>
+    <string name="settings_ist_alarm_subtitle">Asia/Kolkata timezone · Real local alarm alerts</string>
+    <string name="action_set_alarm">Set Alarm</string>
+    <string name="action_cancel_alarm">Cancel Alarm</string>
     <string name="settings_clear_data_title">Clear Local Data</string>
     <string name="settings_clear_data_subtitle">Reset local cache, preferences &amp; Code Studio files</string>
     <string name="action_save_to_vault">Save to Notes Vault</string>
@@ -69,6 +74,11 @@
     <string name="perm_mic_rationale">Required for real-time Raj Dev Live voice conversations and live speech translation.</string>
     <string name="perm_camera_title">Camera Permission</string>
     <string name="perm_camera_rationale">Required for real-time Camera Vision and visual translation.</string>
+    <string name="perm_notifications_title">Notifications Permission</string>
+    <string name="perm_notifications_rationale">Required so scheduled alarms can alert you with sound and banner.</string>
+    <string name="perm_exact_alarm_title">Alarms &amp; Reminders</string>
+    <string name="perm_exact_alarm_rationale">Required to ring alarms at the exact minute in Asia/Kolkata (IST).</string>
+    <string name="perm_grant_all">Allow All</string>
     <string name="perm_internet_title">Internet Access</string>
     <string name="perm_granted">Ready</string>
     <string name="perm_grant_action">Allow</string>

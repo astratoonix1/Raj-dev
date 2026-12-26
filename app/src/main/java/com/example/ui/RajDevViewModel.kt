@@ -7,6 +7,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.AppUpdateInfo
 import com.example.ai.CommunicationAudioManager
+import com.example.ai.DirectGeminiRestClient
 import com.example.ai.GeminiAiEngine
 import com.example.ai.GeneratedSpeechAudio
 import com.example.ai.LiveAudioPipeline
@@ -20,6 +21,7 @@ import com.example.data.RajDevProfile
 import com.example.data.UserStudioPreferences
 import com.example.data.VoicePreferencesRepository
 import com.example.util.DeviceActionHelper
+import com.example.util.ParsedAlarmRequest
 import com.google.firebase.ai.type.Content
 import com.google.firebase.ai.type.LiveSession
 import com.google.firebase.ai.type.PublicPreviewAPI
@@ -114,7 +116,14 @@ data class RajDevUiState(
     val appUpdate: AppUpdateInfo = AppUpdateInfo(),
     val isCheckingUpdate: Boolean = false,
     val updateNotice: String? = null,
-    val isCodeBusy: Boolean = false
+    val isCodeBusy: Boolean = false,
+
+    // User API Token verification & IST Alarm state
+    val isTestingBackupKey: Boolean = false,
+    val backupKeyStatus: String? = null,
+    val backupKeyOk: Boolean = false,
+    val activeAlarmSummary: String? = null,
+    val needsAlarmPermissions: Boolean = false
 )
 
 @OptIn(PublicPreviewAPI::class)
@@ -122,6 +131,7 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
 
     private val preferencesRepo = VoicePreferencesRepository(application.applicationContext)
     private val aiEngine = GeminiAiEngine()
+    private val directGeminiClient = DirectGeminiRestClient()
     private val renderClient = RenderBackendClient()
     private val audioPlayer = PcmAudioPlayer()
     private val voiceRecognizer = VoiceRecognizerController(application.applicationContext)
@@ -180,6 +190,11 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
     private var latestCameraBitmap: Bitmap? = null
 
     init {
+        _uiState.update {
+            it.copy(
+                activeAlarmSummary = DeviceActionHelper.getSavedAlarmSummary(application.applicationContext)
+            )
+        }
         viewModelScope.launch {
             currentDeviceId = preferencesRepo.ensureDeviceId()
         }
@@ -340,17 +355,79 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun saveBackupApiKey(apiKey: String) {
+        testAndSaveBackupApiKey(apiKey)
+    }
+
+    fun testAndSaveBackupApiKey(apiKey: String) {
+        val clean = apiKey.trim()
         viewModelScope.launch {
-            preferencesRepo.setBackupApiKey(apiKey)
+            preferencesRepo.setBackupApiKey(clean)
+            if (clean.isBlank()) {
+                _uiState.update {
+                    it.copy(
+                        isTestingBackupKey = false,
+                        backupKeyOk = false,
+                        backupKeyStatus = "API token cleared. Using default cloud service.",
+                        updateNotice = "API token cleared."
+                    )
+                }
+                return@launch
+            }
             _uiState.update {
                 it.copy(
-                    updateNotice = if (apiKey.isBlank()) {
-                        "Backup API key cleared."
-                    } else {
-                        "Backup API key saved locally for automatic quota failover."
-                    }
+                    isTestingBackupKey = true,
+                    backupKeyOk = false,
+                    backupKeyStatus = "Verifying your API token…"
                 )
             }
+            val (ok, statusMsg) = directGeminiClient.testApiKey(clean)
+            _uiState.update {
+                it.copy(
+                    isTestingBackupKey = false,
+                    backupKeyOk = ok,
+                    backupKeyStatus = statusMsg,
+                    updateNotice = statusMsg,
+                    assistantError = if (ok) null else it.assistantError,
+                    translatorError = if (ok) null else it.translatorError
+                )
+            }
+        }
+    }
+
+    fun scheduleManualAlarm(hour24: Int, minute: Int, label: String = "Raj Dev Alarm") {
+        val req = ParsedAlarmRequest(hour24 = hour24, minute = minute, label = label.ifBlank { "Raj Dev Alarm" })
+        val result = DeviceActionHelper.scheduleRealAlarm(getApplication(), req)
+        val permHint = when {
+            result.needsNotificationPermission -> " Allow Notifications so the alarm can ring loudly."
+            result.needsExactAlarmPermission -> " Allow Alarms & Reminders for exact timing."
+            else -> ""
+        }
+        val notice = when {
+            result.scheduledLocally && result.openedClockApp ->
+                "Alarm set for ${result.formattedTime} IST.$permHint"
+            result.scheduledLocally ->
+                "Local alarm scheduled for ${result.formattedTime} IST.$permHint"
+            result.openedClockApp ->
+                "Opened Clock app for ${result.formattedTime} IST."
+            else ->
+                "Could not schedule alarm for ${result.formattedTime} IST.$permHint"
+        }
+        _uiState.update {
+            it.copy(
+                activeAlarmSummary = DeviceActionHelper.getSavedAlarmSummary(getApplication()),
+                needsAlarmPermissions = result.needsNotificationPermission || result.needsExactAlarmPermission,
+                alarmNotice = notice
+            )
+        }
+    }
+
+    fun clearSavedAlarm() {
+        DeviceActionHelper.clearSavedAlarmSummary(getApplication())
+        _uiState.update {
+            it.copy(
+                activeAlarmSummary = null,
+                alarmNotice = "Scheduled alarm cleared."
+            )
         }
     }
 
@@ -548,13 +625,50 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
     ): String {
         val prefs = preferences.value
         val localTime = DeviceActionHelper.getFormattedLocalDateTime()
+        val userToken = prefs.backupApiKey.trim()
+
+        // Step 1: Always honor the user's pasted API token directly FIRST so it works immediately
+        // even if an external backend is sleeping, outdated, or out of quota.
+        if (userToken.isNotBlank()) {
+            try {
+                return directGeminiClient.generateChatReply(
+                    apiKey = userToken,
+                    history = simpleHistory.toList(),
+                    prompt = userPrompt,
+                    image = image,
+                    localTime = localTime,
+                    onChunk = onChunk
+                )
+            } catch (c: CancellationException) {
+                throw c
+            } catch (tokenErr: Exception) {
+                Log.w(TAG, "Direct user API token chat failed (${tokenErr.message}); falling back...")
+                if (!prefs.isRenderBackendActive) {
+                    return try {
+                        aiEngine.streamAssistantReply(
+                            history = chatHistory.toList(),
+                            userPrompt = "[Current IST time (Asia/Kolkata): $localTime]\n$userPrompt",
+                            image = image,
+                            preferFastLatency = preferFastLatency,
+                            onChunk = onChunk
+                        )
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (_: Exception) {
+                        throw tokenErr
+                    }
+                }
+            }
+        }
+
+        // Step 2: Custom Cloud Backend (also receives backupApiKey header with priority)
         if (prefs.isRenderBackendActive) {
             var emittedAny = false
             try {
                 return renderClient.streamChat(
                     baseUrl = prefs.backendUrl,
                     accessKey = prefs.backendAccessKey,
-                    backupApiKey = prefs.backupApiKey,
+                    backupApiKey = userToken,
                     deviceId = currentDeviceId,
                     history = simpleHistory.toList(),
                     prompt = userPrompt,
@@ -574,7 +688,7 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
                 return try {
                     aiEngine.streamAssistantReply(
                         history = chatHistory.toList(),
-                        userPrompt = "[Current device time: $localTime]\n$userPrompt",
+                        userPrompt = "[Current IST time (Asia/Kolkata): $localTime]\n$userPrompt",
                         image = image,
                         preferFastLatency = preferFastLatency,
                         onChunk = onChunk
@@ -590,9 +704,11 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
         }
+
+        // Step 3: Built-in Cloud AI fallback
         return aiEngine.streamAssistantReply(
             history = chatHistory.toList(),
-            userPrompt = "[Current device time: $localTime]\n$userPrompt",
+            userPrompt = "[Current IST time (Asia/Kolkata): $localTime]\n$userPrompt",
             image = image,
             preferFastLatency = preferFastLatency,
             onChunk = onChunk
@@ -601,7 +717,7 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
 
     /**
      * One-shot online AI helper for the Games, Tournaments & Notes Hub.
-     * Reuses the active cloud backend with automatic built-in Cloud failover without modifying main chat history.
+     * Reuses the user API token first, then cloud backend, then built-in Cloud failover.
      */
     suspend fun askHubAiOneShot(prompt: String): Result<String> {
         val clean = prompt.trim()
@@ -609,12 +725,41 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
         return try {
             val prefs = preferences.value
             val localTime = DeviceActionHelper.getFormattedLocalDateTime()
-            val reply = if (prefs.isRenderBackendActive) {
+            val userToken = prefs.backupApiKey.trim()
+            val reply = if (userToken.isNotBlank()) {
+                try {
+                    directGeminiClient.generateChatReply(
+                        apiKey = userToken,
+                        history = emptyList(),
+                        prompt = clean,
+                        image = null,
+                        localTime = localTime,
+                        onChunk = {}
+                    )
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (tokenErr: Exception) {
+                    Log.w(TAG, "Hub user token failed (${tokenErr.message}); falling back...")
+                    try {
+                        aiEngine.streamAssistantReply(
+                            history = emptyList(),
+                            userPrompt = "[Current IST time (Asia/Kolkata): $localTime]\n$clean",
+                            image = null,
+                            preferFastLatency = false,
+                            onChunk = {}
+                        )
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (_: Exception) {
+                        throw tokenErr
+                    }
+                }
+            } else if (prefs.isRenderBackendActive) {
                 try {
                     renderClient.streamChat(
                         baseUrl = prefs.backendUrl,
                         accessKey = prefs.backendAccessKey,
-                        backupApiKey = prefs.backupApiKey,
+                        backupApiKey = userToken,
                         deviceId = currentDeviceId,
                         history = emptyList(),
                         prompt = clean,
@@ -630,7 +775,7 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
                     try {
                         aiEngine.streamAssistantReply(
                             history = emptyList(),
-                            userPrompt = "[Current device time: $localTime]\n$clean",
+                            userPrompt = "[Current IST time (Asia/Kolkata): $localTime]\n$clean",
                             image = null,
                             preferFastLatency = false,
                             onChunk = {}
@@ -644,7 +789,7 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 aiEngine.streamAssistantReply(
                     history = emptyList(),
-                    userPrompt = "[Current device time: $localTime]\n$clean",
+                    userPrompt = "[Current IST time (Asia/Kolkata): $localTime]\n$clean",
                     image = null,
                     preferFastLatency = false,
                     onChunk = {}
@@ -663,8 +808,8 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * Coding Workspace AI assistant supporting large (up to 10,000-line) local code files
-     * with automatic failover to the built-in Cloud engine.
+     * Coding Workspace AI assistant supporting large (up to 10,000-line) local code files.
+     * Uses the user's pasted API token directly first, then cloud backend, then built-in fallback.
      */
     suspend fun assistCodeStudio(
         language: String,
@@ -688,12 +833,39 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(isCodeBusy = true) }
         return try {
             val prefs = preferences.value
-            val reply = if (prefs.isRenderBackendActive) {
+            val userToken = prefs.backupApiKey.trim()
+            val reply = if (userToken.isNotBlank()) {
+                try {
+                    directGeminiClient.assistCode(
+                        apiKey = userToken,
+                        language = language,
+                        instruction = cleanInstruction,
+                        codeContext = codeContext
+                    )
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (tokenErr: Exception) {
+                    Log.w(TAG, "Code Studio direct user token failed (${tokenErr.message}); falling back...")
+                    try {
+                        aiEngine.streamAssistantReply(
+                            history = emptyList(),
+                            userPrompt = fallbackPrompt,
+                            image = null,
+                            preferFastLatency = false,
+                            onChunk = {}
+                        )
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (_: Exception) {
+                        throw tokenErr
+                    }
+                }
+            } else if (prefs.isRenderBackendActive) {
                 try {
                     renderClient.requestCodeAssist(
                         baseUrl = prefs.backendUrl,
                         accessKey = prefs.backendAccessKey,
-                        backupApiKey = prefs.backupApiKey,
+                        backupApiKey = userToken,
                         language = language,
                         instruction = cleanInstruction,
                         codeContext = codeContext
@@ -747,13 +919,43 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
         onChunk: (accumulated: String) -> Unit
     ): String {
         val prefs = preferences.value
+        val userToken = prefs.backupApiKey.trim()
+        if (userToken.isNotBlank()) {
+            try {
+                return directGeminiClient.translate(
+                    apiKey = userToken,
+                    text = text,
+                    sourceLang = sourceLang,
+                    targetLang = targetLang,
+                    onChunk = onChunk
+                )
+            } catch (c: CancellationException) {
+                throw c
+            } catch (tokenErr: Exception) {
+                Log.w(TAG, "Direct user token translation failed (${tokenErr.message}); falling back...")
+                if (!prefs.isRenderBackendActive) {
+                    return try {
+                        aiEngine.streamTranslation(
+                            text = text,
+                            sourceLang = sourceLang,
+                            targetLang = targetLang,
+                            onChunk = onChunk
+                        )
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (_: Exception) {
+                        throw tokenErr
+                    }
+                }
+            }
+        }
         if (prefs.isRenderBackendActive) {
             var emittedAny = false
             try {
                 return renderClient.streamTranslation(
                     baseUrl = prefs.backendUrl,
                     accessKey = prefs.backendAccessKey,
-                    backupApiKey = prefs.backupApiKey,
+                    backupApiKey = userToken,
                     deviceId = currentDeviceId,
                     text = text,
                     sourceLang = sourceLang,
@@ -1284,19 +1486,34 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun tryHandleLocalDeviceAction(prompt: String): Boolean {
         val parsed = DeviceActionHelper.parseAlarmCommand(prompt) ?: return false
-        val launched = DeviceActionHelper.launchSystemAlarm(getApplication(), parsed)
-        val formattedTime = DeviceActionHelper.formatTime12Hour(parsed.hour24, parsed.minute)
-        val reply = if (launched) {
-            "Opening your Clock app to set an alarm for $formattedTime (${parsed.label})."
-        } else {
-            "I recognized your alarm request for $formattedTime (${parsed.label}), but could not open the Clock app on this device."
+        val result = DeviceActionHelper.scheduleRealAlarm(getApplication(), parsed)
+        val permHint = when {
+            result.needsNotificationPermission -> "\nNote: Please allow Notifications in Raj Dev Profile so the alarm can ring loudly."
+            result.needsExactAlarmPermission -> "\nNote: Please allow Alarms & Reminders in Raj Dev Profile for exact-minute alerts."
+            else -> ""
+        }
+        val reply = when {
+            result.scheduledLocally && result.openedClockApp ->
+                "Alarm set for ${result.formattedTime} IST (Asia/Kolkata) — scheduled locally and sent to your Clock app (${parsed.label}).$permHint"
+            result.scheduledLocally ->
+                "Alarm scheduled locally for ${result.formattedTime} IST (Asia/Kolkata) (${parsed.label}).$permHint"
+            result.openedClockApp ->
+                "Opened your Clock app to set an alarm for ${result.formattedTime} IST (Asia/Kolkata) (${parsed.label})."
+            else ->
+                "Could not schedule alarm for ${result.formattedTime} IST. Please grant Notifications and Alarms & Reminders permissions in Raj Dev Profile."
         }
         _uiState.update { state ->
             state.copy(
                 messages = state.messages +
                     ConversationEntry(isUser = true, text = prompt.trim()) +
                     ConversationEntry(isUser = false, text = reply),
-                alarmNotice = if (launched) "Alarm opened for $formattedTime" else reply,
+                activeAlarmSummary = DeviceActionHelper.getSavedAlarmSummary(getApplication()),
+                needsAlarmPermissions = result.needsNotificationPermission || result.needsExactAlarmPermission,
+                alarmNotice = if (result.scheduledLocally || result.openedClockApp) {
+                    "Alarm set for ${result.formattedTime} IST"
+                } else {
+                    reply
+                },
                 assistantError = null
             )
         }
@@ -1642,10 +1859,17 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
         }
         finalizedAlarmPrompt?.let { alarmText ->
             val parsed = DeviceActionHelper.parseAlarmCommand(alarmText) ?: return@let
-            val launched = DeviceActionHelper.launchSystemAlarm(getApplication(), parsed)
-            val timeStr = DeviceActionHelper.formatTime12Hour(parsed.hour24, parsed.minute)
+            val result = DeviceActionHelper.scheduleRealAlarm(getApplication(), parsed)
             _uiState.update {
-                it.copy(alarmNotice = if (launched) "Alarm opened for $timeStr" else "Recognized alarm for $timeStr")
+                it.copy(
+                    activeAlarmSummary = DeviceActionHelper.getSavedAlarmSummary(getApplication()),
+                    needsAlarmPermissions = result.needsNotificationPermission || result.needsExactAlarmPermission,
+                    alarmNotice = if (result.scheduledLocally || result.openedClockApp) {
+                        "Alarm set for ${result.formattedTime} IST"
+                    } else {
+                        "Alarm needs permission for ${result.formattedTime} IST"
+                    }
+                )
             }
         }
     }
