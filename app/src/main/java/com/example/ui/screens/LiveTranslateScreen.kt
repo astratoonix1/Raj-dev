@@ -34,8 +34,8 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Translate
@@ -156,9 +156,9 @@ fun LiveTranslateScreen(
                 Surface(
                     onClick = onOpenVoiceSheet,
                     shape = RoundedCornerShape(999.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.86f),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    modifier = Modifier.testTag("translate_voice_pill")
+                    modifier = Modifier.testTag("translate_settings_pill")
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -166,13 +166,13 @@ fun LiveTranslateScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.GraphicEq,
-                            contentDescription = stringResource(R.string.action_select_voice),
+                            imageVector = Icons.Filled.Settings,
+                            contentDescription = stringResource(R.string.action_settings),
                             tint = MaterialTheme.colorScheme.secondary,
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = selectedVoice.displayName,
+                            text = stringResource(R.string.action_settings),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -222,7 +222,7 @@ fun LiveTranslateScreen(
         // Language Pair Selector Card
         item {
             Surface(
-                color = MaterialTheme.colorScheme.surface,
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
                 shape = RoundedCornerShape(20.dp),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 modifier = Modifier.fillMaxWidth()
@@ -309,13 +309,13 @@ fun LiveTranslateScreen(
             }
         }
 
-        // Real-Time Gemini Live Voice Translator Card
+        // Real-Time Live Voice Translator Card
         item {
             Surface(
                 color = if (isTranslatorLive) {
-                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
                 } else {
-                    MaterialTheme.colorScheme.surface
+                    MaterialTheme.colorScheme.surface.copy(alpha = 0.86f)
                 },
                 shape = RoundedCornerShape(22.dp),
                 border = BorderStroke(
@@ -467,7 +467,7 @@ fun LiveTranslateScreen(
         // Instant Text Translation Box
         item {
             Surface(
-                color = MaterialTheme.colorScheme.surface,
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
                 shape = RoundedCornerShape(22.dp),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 modifier = Modifier.fillMaxWidth()
@@ -673,7 +673,7 @@ private fun TranslationHistoryCard(
     onSpeak: () -> Unit
 ) {
     Surface(
-        color = MaterialTheme.colorScheme.surface,
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
         shape = RoundedCornerShape(16.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)),
         modifier = Modifier.fillMaxWidth()

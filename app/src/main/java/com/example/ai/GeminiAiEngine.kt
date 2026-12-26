@@ -37,8 +37,10 @@ private const val TAG = "RajDevAiEngine"
 private const val PRIMARY_MODEL_NAME = "gemini-4-hydrogen"
 private const val FALLBACK_MODEL_NAME = "gemini-3.5-flash-lite"
 private val LIVE_AUDIO_MODELS = listOf(
-    "gemini-3.1-flash-live-preview",
-    "gemini-3.8-live"
+    "gemini-live-1",
+    "gemini-4-live",
+    "gemini-live-duplex-1",
+    "gemini-3.1-flash-live-preview"
 )
 private const val TTS_MODEL_NAME = "gemini-3.1-flash-tts-preview"
 

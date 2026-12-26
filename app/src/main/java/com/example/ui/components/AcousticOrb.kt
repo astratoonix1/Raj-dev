@@ -210,7 +210,7 @@ fun AcousticOrb(
         // Centered Raj Dev brand emblem inside the orb
         val coreSize = size * 0.56f
         Image(
-            painter = painterResource(id = R.drawable.img_rajdev_logo_1796829842747),
+            painter = painterResource(id = R.drawable.img_rajdev_photo),
             contentDescription = stringResource(R.string.cd_brand_logo),
             contentScale = ContentScale.Crop,
             modifier = Modifier

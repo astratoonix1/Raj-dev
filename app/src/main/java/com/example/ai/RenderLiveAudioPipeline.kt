@@ -41,9 +41,12 @@ import kotlin.math.sqrt
 private const val TAG = "RenderLiveAudioPipeline"
 private const val INPUT_SAMPLE_RATE = 16_000
 private const val OUTPUT_SAMPLE_RATE = 24_000
-private const val MIC_CHUNK_BYTES = 1_600 // 50ms of 16kHz 16-bit mono PCM
-private const val SPEAKER_ECHO_COOLDOWN_MS = 480L
-private const val PLAYBACK_IDLE_TIMEOUT_MS = 600L
+private const val MIC_CHUNK_BYTES = 1_280 // 40ms of 16kHz 16-bit mono PCM for ultra-low latency
+private const val SPEAKER_ECHO_COOLDOWN_MS = 260L
+private const val PLAYBACK_IDLE_TIMEOUT_MS = 340L
+private const val LIVE_READY_TIMEOUT_MS = 15_000L
+private const val SILENT_MIC_FAILOVER_CHUNKS = 35 // ~1.4s of dead zeros triggers MIC source fallback
+private const val SILENT_PEAK_THRESHOLD = 45
 
 /**
  * Echo-proof real-time Live Voice + Camera Vision pipeline streaming over OkHttp WebSocket
@@ -60,6 +63,7 @@ class RenderLiveAudioPipeline(
     private val isMuted = AtomicBoolean(false)
     private val isModelSpeaking = AtomicBoolean(false)
     private val suppressOldTurnPlayback = AtomicBoolean(false)
+    private val turnEndedEmitted = AtomicBoolean(false)
     private val playbackCooldownUntilMs = AtomicLong(0L)
     private val lastPlaybackWriteMs = AtomicLong(0L)
     private val pendingPlaybackChunks = AtomicLong(0L)
@@ -121,6 +125,10 @@ class RenderLiveAudioPipeline(
     fun sendText(prompt: String): Boolean {
         val ws = activeWebSocket ?: return false
         if (!isRunning.get()) return false
+        // Ensure reply audio/transcript for this text turn is never suppressed by a prior interrupt
+        suppressOldTurnPlayback.set(false)
+        turnEndedEmitted.set(false)
+        playbackCooldownUntilMs.set(0L)
         val payload = JSONObject()
             .put("type", "text")
             .put("text", prompt)
@@ -146,6 +154,7 @@ class RenderLiveAudioPipeline(
         isMuted.set(false)
         isModelSpeaking.set(false)
         suppressOldTurnPlayback.set(false)
+        turnEndedEmitted.set(false)
         playbackCooldownUntilMs.set(0L)
         lastPlaybackWriteMs.set(0L)
         pendingPlaybackChunks.set(0L)
@@ -175,6 +184,8 @@ class RenderLiveAudioPipeline(
                         val t = json.optString("text")
                         if (t.isNotBlank()) {
                             suppressOldTurnPlayback.set(false)
+                            turnEndedEmitted.set(false)
+                            playbackCooldownUntilMs.set(0L)
                             callbacks.onInputTranscript(t)
                         }
                     }
@@ -182,6 +193,7 @@ class RenderLiveAudioPipeline(
                     "outputTranscript" -> {
                         val t = json.optString("text")
                         if (t.isNotBlank() && !suppressOldTurnPlayback.get()) {
+                            turnEndedEmitted.set(false)
                             callbacks.onOutputTranscript(t)
                         }
                     }
@@ -192,6 +204,7 @@ class RenderLiveAudioPipeline(
                             val pcm = Base64.decode(b64, Base64.DEFAULT)
                             if (pcm.isNotEmpty()) {
                                 turnDrainJob?.cancel()
+                                turnEndedEmitted.set(false)
                                 if (!isModelSpeaking.getAndSet(true)) {
                                     callbacks.onModelSpeakingChanged(true)
                                 }
@@ -204,6 +217,7 @@ class RenderLiveAudioPipeline(
                     "interrupted" -> {
                         turnDrainJob?.cancel()
                         suppressOldTurnPlayback.set(false)
+                        turnEndedEmitted.set(false)
                         drainAndFlushPlayback()
                         if (isModelSpeaking.getAndSet(false)) {
                             callbacks.onModelSpeakingChanged(false)
@@ -217,7 +231,7 @@ class RenderLiveAudioPipeline(
                             if (isModelSpeaking.getAndSet(false)) {
                                 callbacks.onModelSpeakingChanged(false)
                             }
-                        } else {
+                        } else if (!turnEndedEmitted.getAndSet(true)) {
                             turnDrainJob?.cancel()
                             turnDrainJob = CoroutineScope(Dispatchers.IO).launch {
                                 waitForPlaybackDrain()
@@ -238,7 +252,7 @@ class RenderLiveAudioPipeline(
                     }
 
                     "error" -> {
-                        val msg = json.optString("message", "Live voice error on Render server.")
+                        val msg = json.optString("message", "Live voice error on Cloud server.")
                         val err = IOException(msg)
                         if (!readySignal.isCompleted) readySignal.completeExceptionally(err)
                         if (!closedSignal.isCompleted) closedSignal.complete(err)
@@ -282,27 +296,32 @@ class RenderLiveAudioPipeline(
         activeWebSocket = ws
 
         try {
-            // Render free-tier cold start can take a few seconds on first wake, allow 25s
-            withTimeout(25_000L) {
+            // Prepare & start microphone hardware immediately while WebSocket finishes handshake
+            // so the very first syllable spoken by the user is NEVER clipped!
+            withTimeout(LIVE_READY_TIMEOUT_MS) {
                 readySignal.await()
             }
-            onConnected()
 
-            val record = createAudioRecord()
+            var activeSource = MediaRecorder.AudioSource.VOICE_COMMUNICATION
+            var record = createAudioRecord(activeSource)
             val track = createAudioTrack()
             audioRecord = record
             audioTrack = track
-            attachAudioEffects(record.audioSessionId)
+            attachAudioEffects(record.audioSessionId, enableAgcAndNs = true)
 
             record.startRecording()
             track.play()
+            Log.i(TAG, "Live audio started (micSource=VOICE_COMMUNICATION, headset=${commAudioManager.isHeadsetConnected()})")
+
+            // Signal UI "Listening…" only AFTER the mic is live and actively capturing
+            onConnected()
 
             coroutineScope {
                 val playbackJob = launch(Dispatchers.IO) {
                     runPlaybackLoop(track, channel)
                 }
                 val micJob = launch(Dispatchers.IO) {
-                    runMicrophoneLoop(ws, record)
+                    runMicrophoneLoop(ws, record, activeSource)
                 }
 
                 val closeError = closedSignal.await()
@@ -369,7 +388,7 @@ class RenderLiveAudioPipeline(
     }
 
     @SuppressLint("MissingPermission")
-    private fun createAudioRecord(): AudioRecord {
+    private fun createAudioRecord(audioSource: Int): AudioRecord {
         val minBuf = AudioRecord.getMinBufferSize(
             INPUT_SAMPLE_RATE,
             AudioFormat.CHANNEL_IN_MONO,
@@ -377,7 +396,7 @@ class RenderLiveAudioPipeline(
         ).coerceAtLeast(MIC_CHUNK_BYTES * 2)
 
         val record = AudioRecord.Builder()
-            .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+            .setAudioSource(audioSource)
             .setAudioFormat(
                 AudioFormat.Builder()
                     .setSampleRate(INPUT_SAMPLE_RATE)
@@ -389,7 +408,7 @@ class RenderLiveAudioPipeline(
             .build()
 
         check(record.state == AudioRecord.STATE_INITIALIZED) {
-            "Failed to initialize microphone AudioRecord."
+            "Failed to initialize microphone AudioRecord (source=$audioSource)."
         }
         return record
     }
@@ -425,7 +444,8 @@ class RenderLiveAudioPipeline(
         return track
     }
 
-    private fun attachAudioEffects(audioSessionId: Int) {
+    private fun attachAudioEffects(audioSessionId: Int, enableAgcAndNs: Boolean) {
+        releaseAudioEffects()
         try {
             if (AcousticEchoCanceler.isAvailable()) {
                 echoCanceler = AcousticEchoCanceler.create(audioSessionId)?.apply { enabled = true }
@@ -433,17 +453,19 @@ class RenderLiveAudioPipeline(
         } catch (e: Exception) {
             Log.w(TAG, "AEC unavailable", e)
         }
-        try {
-            if (NoiseSuppressor.isAvailable()) {
-                noiseSuppressor = NoiseSuppressor.create(audioSessionId)?.apply { enabled = true }
+        if (enableAgcAndNs) {
+            try {
+                if (NoiseSuppressor.isAvailable()) {
+                    noiseSuppressor = NoiseSuppressor.create(audioSessionId)?.apply { enabled = true }
+                }
+            } catch (_: Exception) {
             }
-        } catch (_: Exception) {
-        }
-        try {
-            if (AutomaticGainControl.isAvailable()) {
-                automaticGainControl = AutomaticGainControl.create(audioSessionId)?.apply { enabled = true }
+            try {
+                if (AutomaticGainControl.isAvailable()) {
+                    automaticGainControl = AutomaticGainControl.create(audioSessionId)?.apply { enabled = true }
+                }
+            } catch (_: Exception) {
             }
-        } catch (_: Exception) {
         }
     }
 
@@ -519,17 +541,29 @@ class RenderLiveAudioPipeline(
 
     private suspend fun runMicrophoneLoop(
         ws: WebSocket,
-        record: AudioRecord
+        initialRecord: AudioRecord,
+        initialSource: Int
     ) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+        var record = initialRecord
+        var currentSource = initialSource
         val buffer = ByteArray(MIC_CHUNK_BYTES)
         var lastHeadsetCheckMs = 0L
         var headsetConnected = commAudioManager.isHeadsetConnected()
+        var silentChunks = 0
+        var switchedToFallbackMic = false
+        var chunksSent = 0L
+        var maxPeakSeen = 0
 
         while (isRunning.get()) {
-            val bytesRead = record.read(buffer, 0, buffer.size)
+            val bytesRead = try {
+                record.read(buffer, 0, buffer.size)
+            } catch (e: Exception) {
+                Log.w(TAG, "AudioRecord.read error: ${e.message}")
+                -1
+            }
             if (bytesRead <= 0) {
-                delay(10L)
+                delay(15L)
                 continue
             }
 
@@ -544,22 +578,112 @@ class RenderLiveAudioPipeline(
                 lastHeadsetCheckMs = now
             }
 
+            val lastWrite = lastPlaybackWriteMs.get()
             val speakingNow = isModelSpeaking.get()
             val inEchoCooldown = now < playbackCooldownUntilMs.get()
-            val recentPlayback = (now - lastPlaybackWriteMs.get()) < PLAYBACK_IDLE_TIMEOUT_MS
+            val recentPlayback = lastWrite > 0L && (now - lastWrite) < PLAYBACK_IDLE_TIMEOUT_MS
 
             if (!headsetConnected && (speakingNow || inEchoCooldown || recentPlayback)) {
                 continue
             }
 
-            _audioLevel.value = computePcmRmsLevel(buffer, bytesRead)
+            val peak = computeMaxAbsSample(buffer, bytesRead)
+            if (peak > maxPeakSeen) maxPeakSeen = peak
 
-            val b64 = Base64.encodeToString(buffer, 0, bytesRead, Base64.NO_WRAP)
+            // AUTO-HEAL DEAD OEM MIC HAL:
+            // Many Android phones return pure zeros on VOICE_COMMUNICATION + AGC/NS.
+            // If ~1.4s of audio is completely silent, hot-swap transparently to AudioSource.MIC!
+            if (!switchedToFallbackMic && currentSource == MediaRecorder.AudioSource.VOICE_COMMUNICATION) {
+                if (peak < SILENT_PEAK_THRESHOLD) {
+                    silentChunks++
+                    if (silentChunks >= SILENT_MIC_FAILOVER_CHUNKS) {
+                        Log.w(TAG, "VOICE_COMMUNICATION returned silent PCM (peak=$maxPeakSeen); hot-swapping to AudioSource.MIC")
+                        val fallback = swapToFallbackMic(record)
+                        if (fallback != null) {
+                            record = fallback
+                            currentSource = MediaRecorder.AudioSource.MIC
+                            switchedToFallbackMic = true
+                            silentChunks = 0
+                            continue
+                        } else {
+                            switchedToFallbackMic = true
+                        }
+                    }
+                } else {
+                    silentChunks = 0
+                }
+            }
+
+            // Gentle speech gain boost for quiet phone mics so server VAD always triggers on "hi/hello"
+            val pcmToSend = if (peak in 120..3_200) {
+                applySoftGain(buffer, bytesRead, gain = 2.2f)
+            } else {
+                buffer
+            }
+
+            _audioLevel.value = computePcmRmsLevel(pcmToSend, bytesRead)
+
+            val b64 = Base64.encodeToString(pcmToSend, 0, bytesRead, Base64.NO_WRAP)
             val payload = "{\"type\":\"audio\",\"data\":\"$b64\"}"
             if (!ws.send(payload)) {
+                Log.w(TAG, "WebSocket send returned false after $chunksSent audio chunks")
                 break
             }
+            chunksSent++
+            if (chunksSent == 1L || chunksSent % 75L == 0L) {
+                Log.d(TAG, "Live mic streaming: chunks=$chunksSent source=$currentSource peak=$peak maxPeak=$maxPeakSeen headset=$headsetConnected")
+            }
         }
+    }
+
+    private fun swapToFallbackMic(oldRecord: AudioRecord): AudioRecord? {
+        return try {
+            try {
+                if (oldRecord.recordingState == AudioRecord.RECORDSTATE_RECORDING) oldRecord.stop()
+            } catch (_: Exception) {}
+            try {
+                oldRecord.release()
+            } catch (_: Exception) {}
+
+            val newRec = createAudioRecord(MediaRecorder.AudioSource.MIC)
+            audioRecord = newRec
+            attachAudioEffects(newRec.audioSessionId, enableAgcAndNs = false)
+            newRec.startRecording()
+            Log.i(TAG, "Fallback AudioSource.MIC started cleanly!")
+            newRec
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to switch to fallback MIC", e)
+            null
+        }
+    }
+
+    private fun computeMaxAbsSample(pcm: ByteArray, length: Int): Int {
+        var maxAbs = 0
+        var i = 0
+        while (i + 1 < length) {
+            val lo = pcm[i].toInt() and 0xFF
+            val hi = pcm[i + 1].toInt()
+            val sample = (hi shl 8) or lo
+            val abs = if (sample < 0) -sample else sample
+            if (abs > maxAbs) maxAbs = abs
+            i += 2
+        }
+        return maxAbs
+    }
+
+    private fun applySoftGain(src: ByteArray, length: Int, gain: Float): ByteArray {
+        val out = ByteArray(length)
+        var i = 0
+        while (i + 1 < length) {
+            val lo = src[i].toInt() and 0xFF
+            val hi = src[i + 1].toInt()
+            val sample = (hi shl 8) or lo
+            val boosted = (sample * gain).toInt().coerceIn(-32_000, 32_000)
+            out[i] = (boosted and 0xFF).toByte()
+            out[i + 1] = ((boosted shr 8) and 0xFF).toByte()
+            i += 2
+        }
+        return out
     }
 
     private fun computePcmRmsLevel(pcm: ByteArray, length: Int): Float {

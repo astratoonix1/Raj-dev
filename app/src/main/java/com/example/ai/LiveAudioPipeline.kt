@@ -39,9 +39,9 @@ import kotlin.math.sqrt
 private const val TAG = "LiveAudioPipeline"
 private const val INPUT_SAMPLE_RATE = 16_000
 private const val OUTPUT_SAMPLE_RATE = 24_000
-private const val MIC_CHUNK_BYTES = 1_600 // 50ms of 16kHz 16-bit mono PCM for low latency
-private const val SPEAKER_ECHO_COOLDOWN_MS = 480L
-private const val PLAYBACK_IDLE_TIMEOUT_MS = 600L
+private const val MIC_CHUNK_BYTES = 1_280 // 40ms of 16kHz 16-bit mono PCM for ultra-low latency
+private const val SPEAKER_ECHO_COOLDOWN_MS = 260L
+private const val PLAYBACK_IDLE_TIMEOUT_MS = 340L
 
 /**
  * Custom low-latency, echo-proof bidirectional audio pipeline built directly on
@@ -519,15 +519,14 @@ class LiveAudioPipeline(
                 lastHeadsetCheckMs = now
             }
 
+            val lastWrite = lastPlaybackWriteMs.get()
             val speakingNow = isModelSpeaking.get()
             val inEchoCooldown = now < playbackCooldownUntilMs.get()
-            val recentPlayback = (now - lastPlaybackWriteMs.get()) < PLAYBACK_IDLE_TIMEOUT_MS
+            val recentPlayback = lastWrite > 0L && (now - lastWrite) < PLAYBACK_IDLE_TIMEOUT_MS
 
             // ZERO-ECHO GATE:
             // When using the phone loudspeaker (no headset), never forward speaker bleed back
             // to the server while the AI is talking or during the brief room-reverb tail.
-            // If the user wants to interrupt mid-sentence on loudspeaker, they tap "Interrupt & Speak"
-            // (which immediately flushes AudioTrack, clears cooldown, and opens the mic).
             // With headphones/Bluetooth headset, stream full-duplex continuously for hands-free barge-in!
             if (!headsetConnected && (speakingNow || inEchoCooldown || recentPlayback)) {
                 continue

@@ -183,7 +183,7 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
                     val key = "${prefs.backendUrl}|${prefs.backendAccessKey}"
                     if (key != lastSyncedBackendKey) {
                         lastSyncedBackendKey = key
-                        syncHistoryFromMongoDb(prefs.backendUrl, prefs.backendAccessKey)
+                        autoConnectRenderBackend(prefs.backendUrl, prefs.backendAccessKey)
                     }
                 } else {
                     lastSyncedBackendKey = ""
@@ -210,6 +210,35 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
     // Render + MongoDB Backend Configuration & Sync
     // -------------------------------------------------------------------------
 
+    private fun autoConnectRenderBackend(url: String, accessKey: String) {
+        if (url.isBlank()) return
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isTestingBackend = true,
+                    backendStatusMessage = "Connecting to Koyeb server…"
+                )
+            }
+            // Pre-warm TLS/HTTP2 & container before checking status
+            renderClient.warmUpConnection(url)
+            var result = renderClient.testConnection(url, accessKey)
+            if (!result.ok) {
+                delay(1_500L)
+                result = renderClient.testConnection(url, accessKey)
+            }
+            _uiState.update {
+                it.copy(
+                    isTestingBackend = false,
+                    backendStatusOk = result.ok,
+                    backendStatusMessage = result.message
+                )
+            }
+            if (result.ok) {
+                syncHistoryFromMongoDb(url, accessKey)
+            }
+        }
+    }
+
     fun saveAndTestBackend(enabled: Boolean, rawUrl: String, accessKey: String) {
         val normalizedUrl = VoicePreferencesRepository.normalizeBaseUrl(rawUrl)
         if (!enabled) {
@@ -235,7 +264,7 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update {
                 it.copy(
                     backendStatusOk = false,
-                    backendStatusMessage = "Please enter your Render Server URL (e.g. https://your-app.onrender.com)."
+                    backendStatusMessage = "Please enter your Koyeb Server URL (e.g. https://solar-sari-dminemraj-b234628b.cloud.mistral.run)."
                 )
             }
             return
@@ -245,7 +274,7 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update {
                 it.copy(
                     isTestingBackend = true,
-                    backendStatusMessage = "Connecting to Render server & MongoDB…"
+                    backendStatusMessage = "Connecting to Koyeb server & MongoDB…"
                 )
             }
             val result = renderClient.testConnection(normalizedUrl, accessKey)
@@ -380,6 +409,47 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
                 preferFastLatency = preferFastLatency,
                 onChunk = onChunk
             )
+        }
+    }
+
+    /**
+     * One-shot online AI helper for the Games, Tournaments & Notes Hub.
+     * Reuses the active Render + MongoDB or built-in Cloud backend without modifying main chat history.
+     */
+    suspend fun askHubAiOneShot(prompt: String): Result<String> {
+        val clean = prompt.trim()
+        if (clean.isBlank()) return Result.failure(IllegalArgumentException("Prompt cannot be empty."))
+        return try {
+            val prefs = preferences.value
+            val reply = if (prefs.isRenderBackendActive) {
+                renderClient.streamChat(
+                    baseUrl = prefs.backendUrl,
+                    accessKey = prefs.backendAccessKey,
+                    deviceId = currentDeviceId,
+                    history = emptyList(),
+                    prompt = clean,
+                    image = null,
+                    preferFast = false,
+                    onChunk = {}
+                )
+            } else {
+                aiEngine.streamAssistantReply(
+                    history = emptyList(),
+                    userPrompt = clean,
+                    image = null,
+                    preferFastLatency = false,
+                    onChunk = {}
+                )
+            }
+            if (reply.isBlank()) {
+                Result.failure(IllegalStateException("AI returned an empty reply."))
+            } else {
+                Result.success(reply.trim())
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(enhanceErrorMessage(e.localizedMessage)))
         }
     }
 
@@ -834,16 +904,18 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun isLikelyEcho(spoken: String): Boolean {
         val elapsed = System.currentTimeMillis() - lastAssistantSpeechEndedMs
-        if (elapsed > 3_000L || lastAssistantSpokenText.isBlank()) return false
+        if (elapsed > 2_000L || lastAssistantSpokenText.isBlank()) return false
         val normSpoken = spoken.lowercase().replace(Regex("[^\\p{L}\\p{N}\\s]"), " ").trim()
         val normLast = lastAssistantSpokenText.lowercase().replace(Regex("[^\\p{L}\\p{N}\\s]"), " ").trim()
-        if (normSpoken.length < 3 || normLast.isBlank()) return false
-        if (normLast.contains(normSpoken)) return true
-        val spokenWords = normSpoken.split(Regex("\\s+")).filter { it.length > 2 }.toSet()
-        val lastWords = normLast.split(Regex("\\s+")).filter { it.length > 2 }.toSet()
+        if (normSpoken.length < 4 || normLast.isBlank()) return false
+        val spokenWords = normSpoken.split(Regex("\\s+")).filter { it.length > 2 }
+        // Never discard short natural replies like "hello", "haan", "yes", "ok", "raj", "kya"
+        if (spokenWords.size < 2 && normSpoken.length < 14) return false
+        if (normSpoken.length >= 14 && normLast.contains(normSpoken)) return true
+        val lastWordSet = normLast.split(Regex("\\s+")).filter { it.length > 2 }.toSet()
         if (spokenWords.isEmpty()) return false
-        val overlap = spokenWords.count { it in lastWords }.toFloat() / spokenWords.size.toFloat()
-        return overlap >= 0.7f
+        val overlap = spokenWords.count { it in lastWordSet }.toFloat() / spokenWords.size.toFloat()
+        return overlap >= 0.8f
     }
 
     private fun processVoiceTurnUtterance(mode: LiveSessionMode, spokenText: String) {
@@ -955,13 +1027,23 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
                     throw e
                 } catch (e: Exception) {
                     Log.e(TAG, "Voice turn AI call failed", e)
+                    val msg = e.localizedMessage.orEmpty()
+                    val isAuthError = "401" in msg || "unauthorized" in msg.lowercase()
                     _uiState.update { state ->
                         state.copy(
                             messages = state.messages.filterNot { it.id == replyId && it.text.isBlank() },
-                            assistantError = enhanceErrorMessage(e.localizedMessage ?: "Failed to reach Raj Dev AI.")
+                            assistantError = enhanceErrorMessage(msg.ifBlank { "Failed to reach Raj Dev AI." })
                         )
                     }
-                    stopLiveSessionInternal()
+                    if (isAuthError) {
+                        stopLiveSessionInternal()
+                    } else if (voiceTurnFallbackActive &&
+                        _uiState.value.activeLiveMode == mode &&
+                        _uiState.value.liveState != LiveConnectionState.MUTED
+                    ) {
+                        delay(450L)
+                        listenForNextVoiceTurn(mode)
+                    }
                 }
             } else if (mode == LiveSessionMode.TRANSLATOR) {
                 val sourceLang = _uiState.value.sourceLang
@@ -1322,14 +1404,17 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.value.liveState != LiveConnectionState.IDLE
         ) {
             if (renderLiveActive && renderLivePipeline.isActive()) {
-                _uiState.update {
-                    it.copy(
-                        messages = it.messages + ConversationEntry(isUser = true, text = trimmed),
-                        assistantError = null
-                    )
+                val sentOverWs = renderLivePipeline.sendText(trimmed)
+                if (sentOverWs) {
+                    _uiState.update {
+                        it.copy(
+                            messages = it.messages + ConversationEntry(isUser = true, text = trimmed),
+                            assistantError = null
+                        )
+                    }
+                    return
                 }
-                renderLivePipeline.sendText(trimmed)
-                return
+                Log.w(TAG, "Live WebSocket sendText returned false; falling through to fast SSE reply.")
             }
             val liveSession = activeLiveSession
             if (liveSession != null) {
@@ -1382,6 +1467,7 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
                 val reply = streamAssistantReplyRouted(
                     userPrompt = trimmed,
                     image = attachedImage,
+                    preferFastLatency = attachedImage == null && trimmed.length <= 240,
                     onChunk = { accumulated ->
                         _uiState.update { state ->
                             state.copy(

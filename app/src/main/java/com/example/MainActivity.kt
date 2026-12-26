@@ -7,6 +7,8 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -41,13 +43,19 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.RajDevProfile
+import com.example.hub.HubViewModel
+import com.example.hub.ui.GamesHubScreen
 import com.example.ui.RajDevViewModel
 import com.example.ui.components.VoiceSelectorSheet
 import com.example.ui.screens.LiveAssistantScreen
@@ -84,7 +92,30 @@ class MainActivity : ComponentActivity() {
                     color = MaterialTheme.colorScheme.background,
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    RajDevAppRoot()
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        // Full-bleed Raj Dev Theme Wallpaper
+                        Image(
+                            painter = painterResource(id = R.drawable.img_rajdev_photo),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        // Subtle dark gradient scrim keeps the photo visible while ensuring crisp text contrast
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(
+                                            MaterialTheme.colorScheme.background.copy(alpha = 0.72f),
+                                            MaterialTheme.colorScheme.background.copy(alpha = 0.56f),
+                                            MaterialTheme.colorScheme.background.copy(alpha = 0.80f)
+                                        )
+                                    )
+                                )
+                        )
+                        RajDevAppRoot()
+                    }
                 }
             }
         }
@@ -93,7 +124,8 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun RajDevAppRoot(
-    viewModel: RajDevViewModel = viewModel()
+    viewModel: RajDevViewModel = viewModel(),
+    hubViewModel: HubViewModel = viewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
@@ -101,6 +133,24 @@ private fun RajDevAppRoot(
 
     var currentTab by rememberSaveable { mutableStateOf(StudioDestination.LIVE) }
     var showVoiceSheet by rememberSaveable { mutableStateOf(false) }
+    var showGamesHub by rememberSaveable { mutableStateOf(false) }
+
+    if (showGamesHub) {
+        Scaffold(
+            containerColor = ComposeColor.Transparent,
+            contentWindowInsets = WindowInsets.safeDrawing
+        ) { innerPadding ->
+            GamesHubScreen(
+                hubViewModel = hubViewModel,
+                onAskOnlineAi = { prompt -> viewModel.askHubAiOneShot(prompt) },
+                onBack = { showGamesHub = false },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            )
+        }
+        return
+    }
 
     // Support back navigation from secondary tabs cleanly back to Live Studio
     BackHandler(enabled = currentTab != StudioDestination.LIVE) {
@@ -112,7 +162,7 @@ private fun RajDevAppRoot(
 
         if (useNavRail) {
             Scaffold(
-                containerColor = MaterialTheme.colorScheme.background,
+                containerColor = ComposeColor.Transparent,
                 contentWindowInsets = WindowInsets.safeDrawing
             ) { innerPadding ->
                 Row(
@@ -121,7 +171,7 @@ private fun RajDevAppRoot(
                         .padding(innerPadding)
                 ) {
                     NavigationRail(
-                        containerColor = MaterialTheme.colorScheme.surface,
+                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
                         modifier = Modifier.fillMaxHeight()
                     ) {
                         StudioDestination.entries.forEach { dest ->
@@ -160,6 +210,13 @@ private fun RajDevAppRoot(
                             selectedVoice = selectedVoice,
                             prefs = prefs,
                             viewModel = viewModel,
+                            onSaveToVault = { text ->
+                                hubViewModel.saveAiTextToVault(
+                                    title = "Live AI Note",
+                                    sport = hubViewModel.uiState.value.scoreboard.sport,
+                                    aiText = text
+                                )
+                            },
                             onOpenVoiceSheet = { showVoiceSheet = true },
                             modifier = Modifier.widthIn(max = 760.dp)
                         )
@@ -168,11 +225,11 @@ private fun RajDevAppRoot(
             }
         } else {
             Scaffold(
-                containerColor = MaterialTheme.colorScheme.background,
+                containerColor = ComposeColor.Transparent,
                 contentWindowInsets = WindowInsets.safeDrawing,
                 bottomBar = {
                     NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surface,
+                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
                         tonalElevation = 0.dp
                     ) {
                         StudioDestination.entries.forEach { dest ->
@@ -206,6 +263,13 @@ private fun RajDevAppRoot(
                     selectedVoice = selectedVoice,
                     prefs = prefs,
                     viewModel = viewModel,
+                    onSaveToVault = { text ->
+                        hubViewModel.saveAiTextToVault(
+                            title = "Live AI Note",
+                            sport = hubViewModel.uiState.value.scoreboard.sport,
+                            aiText = text
+                        )
+                    },
                     onOpenVoiceSheet = { showVoiceSheet = true },
                     modifier = Modifier.padding(innerPadding)
                 )
@@ -218,11 +282,20 @@ private fun RajDevAppRoot(
             selectedVoice = selectedVoice,
             previewingVoiceId = uiState.previewingVoiceId,
             voiceError = uiState.voiceError,
+            autoSpeakReplies = prefs.autoSpeakReplies,
+            useCustomBackend = prefs.useCustomBackend,
+            backendUrl = prefs.backendUrl,
+            onAutoSpeakChange = viewModel::setAutoSpeak,
             onSelectVoice = { voice ->
                 viewModel.selectVoice(voice)
                 showVoiceSheet = false
             },
             onPreviewVoice = { voice -> viewModel.previewVoice(voice) },
+            onOpenGamesHub = {
+                viewModel.dismissVoiceError()
+                showVoiceSheet = false
+                showGamesHub = true
+            },
             onDismiss = {
                 viewModel.dismissVoiceError()
                 showVoiceSheet = false
@@ -238,6 +311,7 @@ private fun StudioScreenContent(
     selectedVoice: com.example.data.GeminiVoiceOption,
     prefs: com.example.data.UserStudioPreferences,
     viewModel: RajDevViewModel,
+    onSaveToVault: (String) -> Unit,
     onOpenVoiceSheet: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -254,6 +328,7 @@ private fun StudioScreenContent(
             onSnapAndAsk = viewModel::snapAndAnalyzeCamera,
             onSendPrompt = { viewModel.sendAssistantPrompt(it) },
             onSpeakMessage = viewModel::speakMessage,
+            onSaveToVault = onSaveToVault,
             onOpenVoiceSheet = onOpenVoiceSheet,
             onClearChat = viewModel::clearConversation,
             onDismissError = viewModel::dismissAssistantError,

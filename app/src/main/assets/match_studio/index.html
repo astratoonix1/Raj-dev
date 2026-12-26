@@ -1,0 +1,724 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>Raj Dev Match & Poster Studio</title>
+<style>
+  :root {
+    --bg: #080c16;
+    --card: #111827;
+    --border: rgba(0, 229, 255, 0.25);
+    --cyan: #00e5ff;
+    --amber: #ffb300;
+    --text: #f3f6fc;
+    --muted: #94a3b8;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 12px 14px 28px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  .studio-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 10px;
+  }
+  .studio-title {
+    font-size: 14px;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    color: var(--cyan);
+    text-transform: uppercase;
+  }
+  .sync-btn {
+    background: rgba(0, 229, 255, 0.14);
+    color: var(--cyan);
+    border: 1px solid rgba(0, 229, 255, 0.45);
+    border-radius: 999px;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .canvas-frame {
+    width: 100%;
+    max-width: 420px;
+    margin: 0 auto 12px;
+    border-radius: 18px;
+    overflow: hidden;
+    border: 1.5px solid var(--border);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+    background: #060911;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+  .action-row {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .btn {
+    flex: 1;
+    border: none;
+    border-radius: 14px;
+    padding: 12px 10px;
+    font-size: 13px;
+    font-weight: 800;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+  }
+  .btn-primary {
+    background: linear-gradient(135deg, #00e5ff, #0091ea);
+    color: #04101a;
+  }
+  .btn-secondary {
+    background: linear-gradient(135deg, #ffb300, #ff6f00);
+    color: #1a0d00;
+  }
+  .panel {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 12px;
+    margin-bottom: 12px;
+  }
+  .section-label {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.09em;
+    color: var(--amber);
+    text-transform: uppercase;
+    margin-bottom: 8px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .chip-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .chip {
+    background: #1b2436;
+    color: var(--text);
+    border: 1px solid rgba(148, 163, 184, 0.35);
+    border-radius: 999px;
+    padding: 7px 11px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .chip.active {
+    background: rgba(0, 229, 255, 0.22);
+    border-color: var(--cyan);
+    color: var(--cyan);
+  }
+  .chip.locked {
+    border-color: rgba(255, 179, 0, 0.6);
+    color: var(--amber);
+  }
+  .grid-2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-bottom: 8px;
+  }
+  .field label {
+    font-size: 11px;
+    color: var(--muted);
+    font-weight: 600;
+  }
+  .field input {
+    width: 100%;
+    background: #0b1120;
+    color: var(--text);
+    border: 1px solid rgba(148, 163, 184, 0.3);
+    border-radius: 10px;
+    padding: 9px 10px;
+    font-size: 13px;
+    outline: none;
+  }
+  .field input:focus {
+    border-color: var(--cyan);
+  }
+</style>
+</head>
+<body>
+  <div class="studio-header">
+    <div class="studio-title">Canvas &amp; SVG Match Studio</div>
+    <button class="sync-btn" id="btnSyncLive" type="button">Sync Live Score</button>
+  </div>
+
+  <div class="canvas-frame">
+    <canvas id="posterCanvas" width="1080" height="1080"></canvas>
+  </div>
+
+  <div class="action-row">
+    <button class="btn btn-primary" id="btnDownload" type="button">Download PNG</button>
+    <button class="btn btn-secondary" id="btnShare" type="button">Share Poster</button>
+  </div>
+
+  <div class="panel">
+    <div class="section-label"><span>Poster Template</span></div>
+    <div class="chip-row" id="templateChips"></div>
+  </div>
+
+  <div class="panel">
+    <div class="section-label">
+      <span>Color Theme</span>
+      <span id="themeUnlockStatus" style="color:#00e5ff;font-size:10px;"></span>
+    </div>
+    <div class="chip-row" id="themeChips"></div>
+  </div>
+
+  <div class="panel">
+    <div class="section-label">
+      <span>Badge Ribbon</span>
+      <span id="badgeUnlockStatus" style="color:#00e5ff;font-size:10px;"></span>
+    </div>
+    <div class="chip-row" id="badgeChips"></div>
+  </div>
+
+  <div class="panel">
+    <div class="section-label"><span>Match &amp; Card Details</span></div>
+    <div class="grid-2">
+      <div class="field">
+        <label for="inTournament">Tournament Name</label>
+        <input id="inTournament" type="text" maxlength="50" value="Raj Dev Championship" />
+      </div>
+      <div class="field">
+        <label for="inSport">Sport / Game</label>
+        <input id="inSport" type="text" maxlength="28" value="Cricket" />
+      </div>
+    </div>
+    <div class="grid-2">
+      <div class="field">
+        <label for="inTeamA">Team / Player A</label>
+        <input id="inTeamA" type="text" maxlength="28" value="Team Alpha" />
+      </div>
+      <div class="field">
+        <label for="inTeamB">Team / Player B</label>
+        <input id="inTeamB" type="text" maxlength="28" value="Team Blaze" />
+      </div>
+    </div>
+    <div class="grid-2">
+      <div class="field">
+        <label for="inScoreA">Score A</label>
+        <input id="inScoreA" type="text" maxlength="24" value="142/4 (6.0 ov)" />
+      </div>
+      <div class="field">
+        <label for="inScoreB">Score B</label>
+        <input id="inScoreB" type="text" maxlength="24" value="138/6" />
+      </div>
+    </div>
+    <div class="grid-2">
+      <div class="field">
+        <label for="inVenue">Venue / Room</label>
+        <input id="inVenue" type="text" maxlength="36" value="Lumding Arena" />
+      </div>
+      <div class="field">
+        <label for="inChampion">Winner / MVP</label>
+        <input id="inChampion" type="text" maxlength="28" value="Team Alpha" />
+      </div>
+    </div>
+    <div class="field">
+      <label for="inSubtitle">Match Note / Footer</label>
+      <input id="inSubtitle" type="text" maxlength="64" value="Live Match · Powered by Raj Dev Hub" />
+    </div>
+  </div>
+
+<script>
+(function () {
+  const TEMPLATES = [
+    { id: 'scoreboard', label: 'Scoreboard Card' },
+    { id: 'banner', label: 'Tournament Banner' },
+    { id: 'versus', label: 'Player VS Card' },
+    { id: 'winner', label: 'Winner Poster' }
+  ];
+
+  const THEMES = [
+    { id: 'cyber', label: 'Cyber Cyan', pro: false, bg1: '#050b18', bg2: '#0f2544', accent: '#00e5ff', accent2: '#ffb300', card: 'rgba(10,20,38,0.84)' },
+    { id: 'cricket', label: 'Cricket Emerald', pro: false, bg1: '#041a14', bg2: '#0c3b2e', accent: '#00e676', accent2: '#ffd740', card: 'rgba(7,30,24,0.85)' },
+    { id: 'crimson', label: 'Esports Crimson', pro: false, bg1: '#1a060c', bg2: '#420d1f', accent: '#ff1744', accent2: '#ff9100', card: 'rgba(32,9,18,0.85)' },
+    { id: 'gold', label: 'Royal Gold', pro: true, bg1: '#171104', bg2: '#3f2b09', accent: '#ffd54f', accent2: '#ffab00', card: 'rgba(28,20,6,0.88)' },
+    { id: 'violet', label: 'Neon Violet', pro: true, bg1: '#110722', bg2: '#2f115c', accent: '#d500f9', accent2: '#00e5ff', card: 'rgba(22,10,44,0.86)' },
+    { id: 'obsidian', label: 'Pro Obsidian', pro: true, bg1: '#09090b', bg2: '#27272a', accent: '#38bdf8', accent2: '#f59e0b', card: 'rgba(18,18,22,0.9)' }
+  ];
+
+  const BADGES = [
+    { id: 'LIVE MATCH', label: 'LIVE MATCH', pro: false },
+    { id: 'OFFICIAL', label: 'OFFICIAL', pro: false },
+    { id: 'GRAND FINAL', label: 'GRAND FINAL', pro: false },
+    { id: 'MVP EDITION', label: 'MVP EDITION', pro: true },
+    { id: 'PRO LEAGUE', label: 'PRO LEAGUE', pro: true },
+    { id: 'CHAMPION', label: 'CHAMPION', pro: true }
+  ];
+
+  const state = {
+    template: 'scoreboard',
+    themeId: 'cyber',
+    badge: 'LIVE MATCH',
+    unlockedProThemes: false,
+    unlockedPremiumBadges: false,
+    exportCount: 0
+  };
+
+  const canvas = document.getElementById('posterCanvas');
+  const ctx = canvas.getContext('2d');
+
+  const inputs = {
+    tournament: document.getElementById('inTournament'),
+    sport: document.getElementById('inSport'),
+    teamA: document.getElementById('inTeamA'),
+    teamB: document.getElementById('inTeamB'),
+    scoreA: document.getElementById('inScoreA'),
+    scoreB: document.getElementById('inScoreB'),
+    venue: document.getElementById('inVenue'),
+    champion: document.getElementById('inChampion'),
+    subtitle: document.getElementById('inSubtitle')
+  };
+
+  function getTheme() {
+    return THEMES.find(t => t.id === state.themeId) || THEMES[0];
+  }
+
+  function roundRect(c, x, y, w, h, r) {
+    c.beginPath();
+    c.moveTo(x + r, y);
+    c.arcTo(x + w, y, x + w, y + h, r);
+    c.arcTo(x + w, y + h, x, y + h, r);
+    c.arcTo(x, y + h, x, y, r);
+    c.arcTo(x, y, x + w, y, r);
+    c.closePath();
+  }
+
+  function drawTrophyIcon(cx, cy, color) {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.fillStyle = color;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 8;
+    // Cup body
+    ctx.beginPath();
+    ctx.moveTo(-54, -55);
+    ctx.lineTo(54, -55);
+    ctx.quadraticCurveTo(48, 12, 0, 26);
+    ctx.quadraticCurveTo(-48, 12, -54, -55);
+    ctx.closePath();
+    ctx.fill();
+    // Handles
+    ctx.beginPath();
+    ctx.arc(-56, -24, 22, Math.PI * 0.5, Math.PI * 1.5);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(56, -24, 22, -Math.PI * 0.5, Math.PI * 0.5);
+    ctx.stroke();
+    // Stem & Base
+    ctx.fillRect(-10, 24, 20, 32);
+    roundRect(ctx, -44, 54, 88, 18, 6);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawPoster() {
+    const W = 1080, H = 1080;
+    const t = getTheme();
+
+    // Background Gradient
+    const bg = ctx.createLinearGradient(0, 0, W, H);
+    bg.addColorStop(0, t.bg1);
+    bg.addColorStop(1, t.bg2);
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, W, H);
+
+    // Decorative Radial Glows
+    const glow1 = ctx.createRadialGradient(200, 180, 10, 200, 180, 480);
+    glow1.addColorStop(0, t.accent + '38');
+    glow1.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = glow1;
+    ctx.fillRect(0, 0, W, H);
+
+    const glow2 = ctx.createRadialGradient(880, 900, 10, 880, 900, 500);
+    glow2.addColorStop(0, t.accent2 + '32');
+    glow2.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = glow2;
+    ctx.fillRect(0, 0, W, H);
+
+    // Subtle Diagonal Speed Lines
+    ctx.strokeStyle = 'rgba(255,255,255,0.04)';
+    ctx.lineWidth = 3;
+    for (let i = -H; i < W + H; i += 64) {
+      ctx.beginPath();
+      ctx.moveTo(i, 0);
+      ctx.lineTo(i - 280, H);
+      ctx.stroke();
+    }
+
+    // Outer Frame Border
+    roundRect(ctx, 36, 36, W - 72, H - 72, 42);
+    ctx.strokeStyle = t.accent + '88';
+    ctx.lineWidth = 4;
+    ctx.stroke();
+
+    // Top Sport + Badge Pill
+    roundRect(ctx, 84, 84, 340, 58, 29);
+    ctx.fillStyle = t.accent + '26';
+    ctx.fill();
+    ctx.strokeStyle = t.accent;
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    ctx.fillStyle = t.accent;
+    ctx.font = '800 26px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText((inputs.sport.value || 'SPORT').toUpperCase().slice(0, 18), 254, 122);
+
+    roundRect(ctx, W - 404, 84, 320, 58, 29);
+    ctx.fillStyle = t.accent2;
+    ctx.fill();
+    ctx.fillStyle = '#09090b';
+    ctx.font = '900 25px sans-serif';
+    ctx.fillText(state.badge, W - 244, 122);
+
+    // Tournament Title
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '900 58px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText((inputs.tournament.value || 'CHAMPIONSHIP').toUpperCase().slice(0, 26), W / 2, 238);
+
+    ctx.fillStyle = 'rgba(226,232,240,0.78)';
+    ctx.font = '600 28px sans-serif';
+    ctx.fillText((inputs.venue.value || 'ARENA').toUpperCase(), W / 2, 286);
+
+    const teamA = (inputs.teamA.value || 'TEAM A').slice(0, 18);
+    const teamB = (inputs.teamB.value || 'TEAM B').slice(0, 18);
+    const scoreA = (inputs.scoreA.value || '0').slice(0, 16);
+    const scoreB = (inputs.scoreB.value || '0').slice(0, 16);
+    const champ = (inputs.champion.value || teamA).slice(0, 22);
+
+    if (state.template === 'winner') {
+      drawTrophyIcon(W / 2, 430, t.accent2);
+
+      roundRect(ctx, 110, 535, W - 220, 280, 34);
+      ctx.fillStyle = t.card;
+      ctx.fill();
+      ctx.strokeStyle = t.accent2;
+      ctx.lineWidth = 4;
+      ctx.stroke();
+
+      ctx.fillStyle = t.accent2;
+      ctx.font = '800 34px sans-serif';
+      ctx.fillText('TOURNAMENT CHAMPION', W / 2, 608);
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '900 78px sans-serif';
+      ctx.fillText(champ.toUpperCase(), W / 2, 706);
+
+      ctx.fillStyle = t.accent;
+      ctx.font = '700 32px sans-serif';
+      ctx.fillText(teamA + '  ' + scoreA + '  ·  ' + teamB + '  ' + scoreB, W / 2, 774);
+    } else if (state.template === 'banner') {
+      roundRect(ctx, 84, 340, W - 168, 490, 36);
+      ctx.fillStyle = t.card;
+      ctx.fill();
+      ctx.strokeStyle = t.accent + '99';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+
+      ctx.fillStyle = t.accent2;
+      ctx.font = '800 34px sans-serif';
+      ctx.fillText('OFFICIAL MATCHUP', W / 2, 420);
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '900 76px sans-serif';
+      ctx.fillText(teamA.toUpperCase(), W / 2, 530);
+
+      roundRect(ctx, W / 2 - 70, 562, 140, 68, 34);
+      ctx.fillStyle = t.accent;
+      ctx.fill();
+      ctx.fillStyle = '#04101a';
+      ctx.font = '900 38px sans-serif';
+      ctx.fillText('VS', W / 2, 609);
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '900 76px sans-serif';
+      ctx.fillText(teamB.toUpperCase(), W / 2, 725);
+
+      ctx.fillStyle = t.accent2;
+      ctx.font = '700 30px sans-serif';
+      ctx.fillText('OPEN REGISTRATION · KNOCKOUT SERIES', W / 2, 792);
+    } else if (state.template === 'versus') {
+      // Split VS Cards
+      roundRect(ctx, 84, 355, 420, 460, 32);
+      ctx.fillStyle = t.card;
+      ctx.fill();
+      ctx.strokeStyle = t.accent;
+      ctx.lineWidth = 4;
+      ctx.stroke();
+
+      roundRect(ctx, W - 504, 355, 420, 460, 32);
+      ctx.fillStyle = t.card;
+      ctx.fill();
+      ctx.strokeStyle = t.accent2;
+      ctx.lineWidth = 4;
+      ctx.stroke();
+
+      // Player Monogram Circles
+      ctx.beginPath();
+      ctx.arc(294, 490, 74, 0, Math.PI * 2);
+      ctx.fillStyle = t.accent + '30';
+      ctx.fill();
+      ctx.strokeStyle = t.accent;
+      ctx.lineWidth = 4;
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '900 62px sans-serif';
+      ctx.fillText((teamA[0] || 'A').toUpperCase(), 294, 512);
+
+      ctx.beginPath();
+      ctx.arc(W - 294, 490, 74, 0, Math.PI * 2);
+      ctx.fillStyle = t.accent2 + '30';
+      ctx.fill();
+      ctx.strokeStyle = t.accent2;
+      ctx.lineWidth = 4;
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText((teamB[0] || 'B').toUpperCase(), W - 294, 512);
+
+      ctx.font = '900 42px sans-serif';
+      ctx.fillText(teamA.toUpperCase(), 294, 632);
+      ctx.fillText(teamB.toUpperCase(), W - 294, 632);
+
+      ctx.fillStyle = t.accent;
+      ctx.font = '800 50px sans-serif';
+      ctx.fillText(scoreA, 294, 728);
+
+      ctx.fillStyle = t.accent2;
+      ctx.fillText(scoreB, W - 294, 728);
+
+      // Center VS Emblem
+      ctx.beginPath();
+      ctx.arc(W / 2, 585, 58, 0, Math.PI * 2);
+      ctx.fillStyle = '#070b14';
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 4;
+      ctx.stroke();
+      ctx.fillStyle = t.accent2;
+      ctx.font = '900 44px sans-serif';
+      ctx.fillText('VS', W / 2, 600);
+    } else {
+      // Scoreboard Graphic (Default)
+      roundRect(ctx, 84, 345, W - 168, 220, 30);
+      ctx.fillStyle = t.card;
+      ctx.fill();
+      ctx.strokeStyle = t.accent;
+      ctx.lineWidth = 3.5;
+      ctx.stroke();
+
+      ctx.textAlign = 'left';
+      ctx.fillStyle = t.accent;
+      ctx.font = '700 26px sans-serif';
+      ctx.fillText('TEAM / PLAYER A', 132, 405);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '900 56px sans-serif';
+      ctx.fillText(teamA.toUpperCase(), 132, 488);
+
+      ctx.textAlign = 'right';
+      ctx.fillStyle = t.accent;
+      ctx.font = '900 68px sans-serif';
+      ctx.fillText(scoreA, W - 132, 488);
+
+      roundRect(ctx, 84, 600, W - 168, 220, 30);
+      ctx.fillStyle = t.card;
+      ctx.fill();
+      ctx.strokeStyle = t.accent2;
+      ctx.lineWidth = 3.5;
+      ctx.stroke();
+
+      ctx.textAlign = 'left';
+      ctx.fillStyle = t.accent2;
+      ctx.font = '700 26px sans-serif';
+      ctx.fillText('TEAM / PLAYER B', 132, 660);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '900 56px sans-serif';
+      ctx.fillText(teamB.toUpperCase(), 132, 742);
+
+      ctx.textAlign = 'right';
+      ctx.fillStyle = t.accent2;
+      ctx.font = '900 68px sans-serif';
+      ctx.fillText(scoreB, W - 132, 742);
+    }
+
+    // Bottom Footer Strip
+    ctx.textAlign = 'center';
+    roundRect(ctx, 84, 882, W - 168, 108, 24);
+    ctx.fillStyle = 'rgba(255,255,255,0.06)';
+    ctx.fill();
+
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = '700 28px sans-serif';
+    ctx.fillText((inputs.subtitle.value || 'RAJ DEV TOURNAMENT STUDIO').slice(0, 52), W / 2, 928);
+
+    ctx.fillStyle = t.accent;
+    ctx.font = '800 22px sans-serif';
+    ctx.fillText('RAJ DEV · GAMES, TOURNAMENTS & NOTES HUB', W / 2, 968);
+  }
+
+  function renderChips() {
+    const tplWrap = document.getElementById('templateChips');
+    tplWrap.textContent = '';
+    TEMPLATES.forEach(item => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'chip' + (state.template === item.id ? ' active' : '');
+      btn.textContent = item.label;
+      btn.addEventListener('click', () => {
+        state.template = item.id;
+        renderChips();
+        drawPoster();
+      });
+      tplWrap.appendChild(btn);
+    });
+
+    const themeWrap = document.getElementById('themeChips');
+    themeWrap.textContent = '';
+    document.getElementById('themeUnlockStatus').textContent = state.unlockedProThemes ? 'PRO UNLOCKED' : '3 PRO LOCKED';
+    THEMES.forEach(item => {
+      const isLocked = item.pro && !state.unlockedProThemes;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'chip' + (state.themeId === item.id ? ' active' : '') + (isLocked ? ' locked' : '');
+      btn.textContent = isLocked ? '🔒 ' + item.label : item.label;
+      btn.addEventListener('click', () => {
+        if (isLocked) {
+          if (window.AndroidBridge && window.AndroidBridge.showRewardedAd) {
+            window.AndroidBridge.showRewardedAd('poster_themes');
+          }
+          return;
+        }
+        state.themeId = item.id;
+        renderChips();
+        drawPoster();
+      });
+      themeWrap.appendChild(btn);
+    });
+
+    const badgeWrap = document.getElementById('badgeChips');
+    badgeWrap.textContent = '';
+    document.getElementById('badgeUnlockStatus').textContent = state.unlockedPremiumBadges ? 'BADGES UNLOCKED' : '3 PRO LOCKED';
+    BADGES.forEach(item => {
+      const isLocked = item.pro && !state.unlockedPremiumBadges;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'chip' + (state.badge === item.id ? ' active' : '') + (isLocked ? ' locked' : '');
+      btn.textContent = isLocked ? '🔒 ' + item.label : item.label;
+      btn.addEventListener('click', () => {
+        if (isLocked) {
+          if (window.AndroidBridge && window.AndroidBridge.showRewardedAd) {
+            window.AndroidBridge.showRewardedAd('premium_badges');
+          }
+          return;
+        }
+        state.badge = item.id;
+        renderChips();
+        drawPoster();
+      });
+      badgeWrap.appendChild(btn);
+    });
+  }
+
+  function applyAndroidPayload(rawJson) {
+    try {
+      const data = typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson;
+      if (!data) return;
+      if (data.tournamentTitle) inputs.tournament.value = data.tournamentTitle;
+      if (data.sport) inputs.sport.value = data.sport;
+      if (data.teamA) inputs.teamA.value = data.teamA;
+      if (data.teamB) inputs.teamB.value = data.teamB;
+      if (data.scoreA !== undefined) inputs.scoreA.value = String(data.scoreA);
+      if (data.scoreB !== undefined) inputs.scoreB.value = String(data.scoreB);
+      if (data.venue) inputs.venue.value = data.venue;
+      if (data.champion) inputs.champion.value = data.champion;
+      if (data.subtitle) inputs.subtitle.value = data.subtitle;
+      state.unlockedProThemes = Boolean(data.unlockedProThemes);
+      state.unlockedPremiumBadges = Boolean(data.unlockedPremiumBadges);
+      renderChips();
+      drawPoster();
+    } catch (e) {
+      console.warn('Sync payload parse error', e);
+    }
+  }
+
+  // Expose native Android callbacks
+  window.syncFromAndroid = function (payloadJson) {
+    applyAndroidPayload(payloadJson);
+  };
+
+  window.onAndroidRewardUnlocked = function (featureKey) {
+    if (featureKey === 'poster_themes') state.unlockedProThemes = true;
+    if (featureKey === 'premium_badges') state.unlockedPremiumBadges = true;
+    renderChips();
+    drawPoster();
+  };
+
+  Object.values(inputs).forEach(el => {
+    el.addEventListener('input', drawPoster);
+  });
+
+  document.getElementById('btnSyncLive').addEventListener('click', () => {
+    if (window.AndroidBridge && window.AndroidBridge.getStudioStateJson) {
+      applyAndroidPayload(window.AndroidBridge.getStudioStateJson());
+    }
+  });
+
+  document.getElementById('btnDownload').addEventListener('click', () => {
+    drawPoster();
+    const dataUrl = canvas.toDataURL('image/png');
+    const fileName = (inputs.sport.value || 'match') + '_' + state.template;
+    state.exportCount++;
+    if (window.AndroidBridge && window.AndroidBridge.savePosterPng) {
+      window.AndroidBridge.savePosterPng(dataUrl, fileName);
+      if (state.exportCount % 2 === 0 && window.AndroidBridge.showInterstitial) {
+        window.AndroidBridge.showInterstitial();
+      }
+    }
+  });
+
+  document.getElementById('btnShare').addEventListener('click', () => {
+    drawPoster();
+    const dataUrl = canvas.toDataURL('image/png');
+    const fileName = (inputs.sport.value || 'match') + '_' + state.template;
+    const title = (inputs.tournament.value || 'Raj Dev Match Poster') + ' - ' + (inputs.teamA.value || '') + ' vs ' + (inputs.teamB.value || '');
+    if (window.AndroidBridge && window.AndroidBridge.sharePosterPng) {
+      window.AndroidBridge.sharePosterPng(dataUrl, fileName, title);
+    }
+  });
+
+  // Initial hydrate from AndroidBridge
+  if (window.AndroidBridge && window.AndroidBridge.getStudioStateJson) {
+    applyAndroidPayload(window.AndroidBridge.getStudioStateJson());
+  } else {
+    renderChips();
+    drawPoster();
+  }
+})();
+</script>
+</body>
+</html>

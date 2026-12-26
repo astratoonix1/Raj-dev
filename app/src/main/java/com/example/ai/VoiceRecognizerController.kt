@@ -20,6 +20,8 @@ class VoiceRecognizerController(private val context: Context) {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
+    private var isStopped = false
+    private var consecutiveNetworkErrors = 0
 
     fun startListening(
         languageTag: String = "en-IN",
@@ -30,6 +32,7 @@ class VoiceRecognizerController(private val context: Context) {
     ) {
         mainHandler.post {
             try {
+                isStopped = false
                 destroyInternal()
                 if (!SpeechRecognizer.isRecognitionAvailable(context)) {
                     onError("Speech recognition service is not available on this device.")
@@ -47,6 +50,7 @@ class VoiceRecognizerController(private val context: Context) {
                     override fun onEndOfSpeech() = Unit
 
                     override fun onPartialResults(partialResults: Bundle?) {
+                        if (isStopped) return
                         val partial = partialResults
                             ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                             ?.firstOrNull()
@@ -57,6 +61,8 @@ class VoiceRecognizerController(private val context: Context) {
                     }
 
                     override fun onResults(results: Bundle?) {
+                        if (isStopped) return
+                        consecutiveNetworkErrors = 0
                         val spoken = results
                             ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                             ?.firstOrNull()
@@ -69,15 +75,28 @@ class VoiceRecognizerController(private val context: Context) {
                     }
 
                     override fun onError(error: Int) {
+                        if (isStopped) return
                         when (error) {
                             SpeechRecognizer.ERROR_NO_MATCH,
-                            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> onNoMatchOrTimeout()
+                            SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
+                            SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
+                            SpeechRecognizer.ERROR_CLIENT -> {
+                                Log.d(TAG, "SpeechRecognizer transient code=$error; restarting listen loop")
+                                onNoMatchOrTimeout()
+                            }
                             SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
                                 onError("Microphone permission is required to listen.")
                             SpeechRecognizer.ERROR_NETWORK,
-                            SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
-                                onError("Network error during speech recognition. Check internet connection.")
-                            SpeechRecognizer.ERROR_CLIENT -> Unit
+                            SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> {
+                                consecutiveNetworkErrors++
+                                if (consecutiveNetworkErrors <= 2) {
+                                    Log.w(TAG, "SpeechRecognizer transient network blip ($consecutiveNetworkErrors); retrying...")
+                                    onNoMatchOrTimeout()
+                                } else {
+                                    consecutiveNetworkErrors = 0
+                                    onError("Network error during speech recognition. Check internet connection.")
+                                }
+                            }
                             else -> {
                                 Log.w(TAG, "SpeechRecognizer transient error code=$error")
                                 onNoMatchOrTimeout()
@@ -97,6 +116,10 @@ class VoiceRecognizerController(private val context: Context) {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, languageTag)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                    // Snappy end-of-speech thresholds so the AI replies immediately after user finishes
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 250L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 700L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 550L)
                 }
 
                 sr.startListening(intent)
@@ -109,6 +132,8 @@ class VoiceRecognizerController(private val context: Context) {
 
     fun stopListening() {
         mainHandler.post {
+            isStopped = true
+            consecutiveNetworkErrors = 0
             try {
                 recognizer?.stopListening()
                 recognizer?.cancel()
@@ -120,6 +145,8 @@ class VoiceRecognizerController(private val context: Context) {
 
     fun destroy() {
         mainHandler.post {
+            isStopped = true
+            consecutiveNetworkErrors = 0
             destroyInternal()
         }
     }

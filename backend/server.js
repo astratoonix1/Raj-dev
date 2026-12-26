@@ -17,25 +17,29 @@ const APP_ACCESS_KEY = (process.env.APP_ACCESS_KEY || '').trim();
 
 const CHAT_MODELS = [
   (process.env.GEMINI_CHAT_MODEL || 'gemini-4-hydrogen').trim(),
-  (process.env.GEMINI_FAST_MODEL || 'gemini-3.5-flash-lite').trim(),
-  'gemini-3.8-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-2.5-flash',
 ].filter((v, i, a) => v && a.indexOf(v) === i);
 
 const FAST_MODELS = [
   (process.env.GEMINI_FAST_MODEL || 'gemini-3.5-flash-lite').trim(),
-  (process.env.GEMINI_CHAT_MODEL || 'gemini-4-hydrogen').trim(),
-  'gemini-3.8-flash',
+  'gemini-4-hydrogen',
+  'gemini-2.5-flash',
 ].filter((v, i, a) => v && a.indexOf(v) === i);
 
 const LIVE_MODELS = [
-  (process.env.GEMINI_LIVE_MODEL || 'gemini-4-live').trim(),
-  'gemini-3.8-live',
-  'gemini-3.1-flash-live-preview',
+  (process.env.GEMINI_LIVE_MODEL || 'gemini-live-1').trim(),
+  'gemini-live-1',
+  'gemini-4-live',
+  'gemini-live-duplex-1',
+  'gemini-2.5-flash-native-audio-preview-12-2025',
+  'gemini-2.5-flash-native-audio-preview-09-2025',
 ].filter((v, i, a) => v && a.indexOf(v) === i);
 
 const TTS_MODELS = [
-  (process.env.GEMINI_TTS_MODEL || 'gemini-3.8-flash-lite-tts').trim(),
-  'gemini-3.1-flash-tts-preview',
+  (process.env.GEMINI_TTS_MODEL || 'gemini-3.1-flash-tts-preview').trim(),
+  'gemini-2.5-flash-preview-tts',
+  'gemini-2.5-pro-preview-tts',
 ].filter((v, i, a) => v && a.indexOf(v) === i);
 
 const ALLOWED_VOICES = new Set(['Zephyr', 'Kore', 'Aoede', 'Puck', 'Charon', 'Fenrir']);
@@ -177,6 +181,22 @@ function ensureAiConfigured(res) {
   return true;
 }
 
+let lastMongoErrLogMs = 0;
+function logMongoError(context, err) {
+  const msg = String(err?.message || err);
+  const now = Date.now();
+  if (now - lastMongoErrLogMs > 60000) {
+    lastMongoErrLogMs = now;
+    if (msg.includes('SSL alert number 80') || msg.includes('tlsv1 alert internal error')) {
+      console.warn(
+        `[MongoDB] ${context}: Atlas rejected TLS (SSL alert 80). Fix: Open MongoDB Atlas > Network Access > Add IP Address > Allow Access from Anywhere (0.0.0.0/0).`
+      );
+    } else {
+      console.error(`[MongoDB] ${context}:`, msg);
+    }
+  }
+}
+
 async function saveMessageToMongo({ deviceId, isUser, text, hasVisionTag = false, isLiveTranscript = false }) {
   if (!messagesCol || !text) return;
   try {
@@ -190,7 +210,7 @@ async function saveMessageToMongo({ deviceId, isUser, text, hasVisionTag = false
       createdAt: new Date(),
     });
   } catch (err) {
-    console.error('[MongoDB] Failed to save message:', err.message);
+    logMongoError('Failed to save message', err);
   }
 }
 
@@ -208,7 +228,7 @@ async function saveTranslationToMongo({ deviceId, sourceLang, targetLang, source
       createdAt: new Date(),
     });
   } catch (err) {
-    console.error('[MongoDB] Failed to save translation:', err.message);
+    logMongoError('Failed to save translation', err);
   }
 }
 
@@ -218,6 +238,17 @@ async function saveTranslationToMongo({ deviceId, sourceLang, targetLang, source
 const app = express();
 app.disable('x-powered-by');
 app.use(express.json({ limit: '10mb' }));
+
+// Root endpoint so visiting the Render URL directly confirms the Raj Dev API is live
+app.get('/', (_req, res) => {
+  res.json({
+    status: 'ok',
+    service: 'Raj Dev Live AI Backend',
+    aiConfigured: Boolean(genAI),
+    mongodb: dbStatus,
+    endpoints: ['/health', '/api/status', '/api/chat/stream', '/api/translate/stream', '/api/tts', '/ws/live'],
+  });
+});
 
 // Public health & keep-alive check (use UptimeRobot on /health to keep Render awake 24/7!)
 app.get('/health', (_req, res) => {
@@ -238,7 +269,36 @@ app.get('/api/status', requireAuth, (_req, res) => {
     service: 'Raj Dev Live AI Backend',
     aiConfigured: Boolean(genAI),
     mongodb: dbStatus,
+    models: {
+      live: LIVE_MODELS,
+      chat: CHAT_MODELS,
+      fast: FAST_MODELS,
+      tts: TTS_MODELS,
+    },
   });
+});
+
+// Live discovery of models actually enabled on this server's API key
+app.get('/api/models', requireAuth, async (_req, res) => {
+  if (!GEMINI_API_KEY) {
+    return res.status(503).json({ error: 'GEMINI_API_KEY is not configured.' });
+  }
+  try {
+    const resp = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(GEMINI_API_KEY)}&pageSize=100`
+    );
+    const data = await resp.json();
+    const models = Array.isArray(data?.models) ? data.models : [];
+    const liveSupported = models
+      .filter((m) => (m.supportedGenerationMethods || []).includes('bidiGenerateContent'))
+      .map((m) => String(m.name || '').replace(/^models\//, ''));
+    const chatSupported = models
+      .filter((m) => (m.supportedGenerationMethods || []).includes('generateContent'))
+      .map((m) => String(m.name || '').replace(/^models\//, ''));
+    res.json({ liveSupported, chatSupported, configuredLive: LIVE_MODELS });
+  } catch (err) {
+    res.status(502).json({ error: err.message || 'Failed to query available models.' });
+  }
 });
 
 // -----------------------------------------------------------------------------
@@ -264,8 +324,8 @@ app.get('/api/messages', requireAuth, async (req, res) => {
     }));
     res.json({ messages, mongodb: dbStatus });
   } catch (err) {
-    console.error('[GET /api/messages]', err.message);
-    res.status(500).json({ error: 'Failed to load chat history from MongoDB.' });
+    logMongoError('GET /api/messages', err);
+    res.json({ messages: [], mongodb: 'tls_error_check_atlas_ip' });
   }
 });
 
@@ -307,8 +367,8 @@ app.get('/api/translations', requireAuth, async (req, res) => {
     }));
     res.json({ translations, mongodb: dbStatus });
   } catch (err) {
-    console.error('[GET /api/translations]', err.message);
-    res.status(500).json({ error: 'Failed to load translations from MongoDB.' });
+    logMongoError('GET /api/translations', err);
+    res.json({ translations: [], mongodb: 'tls_error_check_atlas_ip' });
   }
 });
 
@@ -364,12 +424,18 @@ app.post('/api/chat/stream', requireAuth, async (req, res) => {
 
   for (const model of candidateModels) {
     try {
+      const config = {
+        systemInstruction: RAJ_DEV_SYSTEM_INSTRUCTION,
+      };
+      // Disable hidden thinking delay on Gemini 2.5 Flash for instant first-token replies
+      if (model.includes('gemini-2.5-flash') && !model.includes('pro')) {
+        config.thinkingConfig = { thinkingBudget: 0 };
+      }
+
       const stream = await genAI.models.generateContentStream({
         model,
         contents,
-        config: {
-          systemInstruction: RAJ_DEV_SYSTEM_INSTRUCTION,
-        },
+        config,
       });
 
       for await (const chunk of stream) {
@@ -392,25 +458,29 @@ app.post('/api/chat/stream', requireAuth, async (req, res) => {
     return res.end();
   }
 
-  if (fullReply.trim()) {
-    await saveMessageToMongo({
-      deviceId,
-      isUser: true,
-      text: prompt,
-      hasVisionTag: Boolean(imageBase64),
-      isLiveTranscript: false,
-    });
-    await saveMessageToMongo({
-      deviceId,
-      isUser: false,
-      text: fullReply.trim(),
-      hasVisionTag: false,
-      isLiveTranscript: false,
-    });
-  }
-
-  sendEvent({ done: true, fullText: fullReply.trim() });
+  const finalReply = fullReply.trim();
+  sendEvent({ done: true, fullText: finalReply });
   res.end();
+
+  // Save to MongoDB asynchronously AFTER finishing stream so replies never wait on DB latency
+  if (finalReply) {
+    Promise.all([
+      saveMessageToMongo({
+        deviceId,
+        isUser: true,
+        text: prompt,
+        hasVisionTag: Boolean(imageBase64),
+        isLiveTranscript: false,
+      }),
+      saveMessageToMongo({
+        deviceId,
+        isUser: false,
+        text: finalReply,
+        hasVisionTag: false,
+        isLiveTranscript: false,
+      }),
+    ]).catch((e) => console.warn('[MongoDB] Async chat save skipped:', e.message));
+  }
 });
 
 // -----------------------------------------------------------------------------
@@ -443,12 +513,16 @@ app.post('/api/translate/stream', requireAuth, async (req, res) => {
 
   for (const model of FAST_MODELS) {
     try {
+      const config = {
+        systemInstruction: buildTranslatorInstruction(sourceLang, targetLang),
+      };
+      if (model.includes('gemini-2.5-flash') && !model.includes('pro')) {
+        config.thinkingConfig = { thinkingBudget: 0 };
+      }
       const stream = await genAI.models.generateContentStream({
         model,
         contents: `Translate the following text into ${targetLang}:\n${text}`,
-        config: {
-          systemInstruction: buildTranslatorInstruction(sourceLang, targetLang),
-        },
+        config,
       });
       for await (const chunk of stream) {
         const delta = chunk?.text;
@@ -470,19 +544,20 @@ app.post('/api/translate/stream', requireAuth, async (req, res) => {
     return res.end();
   }
 
-  if (fullTranslation.trim()) {
-    await saveTranslationToMongo({
+  const finalTranslation = fullTranslation.trim();
+  sendEvent({ done: true, fullText: finalTranslation });
+  res.end();
+
+  if (finalTranslation) {
+    saveTranslationToMongo({
       deviceId,
       sourceLang,
       targetLang,
       sourceText: text,
-      translatedText: fullTranslation.trim(),
+      translatedText: finalTranslation,
       isLiveVoice,
-    });
+    }).catch((e) => console.warn('[MongoDB] Async translation save skipped:', e.message));
   }
-
-  sendEvent({ done: true, fullText: fullTranslation.trim() });
-  res.end();
 });
 
 // -----------------------------------------------------------------------------
@@ -535,6 +610,13 @@ app.post('/api/tts', requireAuth, async (req, res) => {
   res.status(502).json({ error: lastError?.message || 'Speech synthesis failed on server.' });
 });
 
+// JSON 404 fallback so Express never emits an HTML <!DOCTYPE html> page
+app.use((req, res) => {
+  res.status(404).json({
+    error: `Route not found on Raj Dev Live AI Backend: ${req.method} ${req.path}`,
+  });
+});
+
 // =============================================================================
 // Real-Time Bidirectional Live Audio + Camera Vision WebSocket Proxy (/ws/live)
 // =============================================================================
@@ -582,11 +664,34 @@ wss.on('connection', (clientWs, _request, url) => {
 
   let upstreamWs = null;
   let upstreamReady = false;
+  let activeModelName = '';
   let modelIndex = 0;
   let closed = false;
+  let turnEndedEmitted = false;
+  let setupTimer = null;
   let pendingClientMessages = [];
   let turnUserTranscript = '';
   let turnModelTranscript = '';
+  let audioChunksIn = 0;
+
+  console.log(`[ws/live] Client connected (mode=${mode}, voice=${voice}).`);
+
+  const heartbeatTimer = setInterval(() => {
+    if (clientWs.readyState === WebSocket.OPEN) {
+      try {
+        clientWs.ping();
+      } catch {}
+    }
+  }, 20000);
+
+  const appendTranscript = (existing, delta) => {
+    if (!delta) return existing;
+    if (!existing) return delta.trimStart();
+    if (/^\s/.test(delta) || /\s$/.test(existing) || /^[.,!?।]/.test(delta)) {
+      return existing + delta;
+    }
+    return existing + delta;
+  };
 
   const safeSendClient = (obj) => {
     if (clientWs.readyState === WebSocket.OPEN) {
@@ -619,8 +724,16 @@ wss.on('connection', (clientWs, _request, url) => {
     }
   };
 
+  const clearSetupTimer = () => {
+    if (setupTimer) {
+      clearTimeout(setupTimer);
+      setupTimer = null;
+    }
+  };
+
   const connectUpstream = () => {
     if (closed) return;
+    clearSetupTimer();
     if (modelIndex >= LIVE_MODELS.length) {
       safeSendClient({ type: 'error', message: 'Unable to open Live Voice upstream session.' });
       clientWs.close(1011, 'All live models failed');
@@ -628,12 +741,22 @@ wss.on('connection', (clientWs, _request, url) => {
     }
 
     const modelName = LIVE_MODELS[modelIndex++];
+    activeModelName = modelName;
+    console.log(`[ws/live] Trying live model: ${modelName}`);
     const upstreamUrl =
       `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent` +
       `?key=${encodeURIComponent(GEMINI_API_KEY)}`;
 
     upstreamWs = new WebSocket(upstreamUrl);
     let setupDone = false;
+
+    setupTimer = setTimeout(() => {
+      if (!setupDone && !closed) {
+        console.warn(`[ws/live] Setup timeout on ${modelName}; trying fallback...`);
+        try { upstreamWs.terminate(); } catch {}
+        connectUpstream();
+      }
+    }, 8000);
 
     upstreamWs.on('open', () => {
       const setupPayload = {
@@ -657,10 +780,11 @@ wss.on('connection', (clientWs, _request, url) => {
           realtimeInputConfig: {
             automaticActivityDetection: {
               disabled: false,
-              startOfSpeechSensitivity: 'START_SENSITIVITY_LOW',
-              endOfSpeechSensitivity: 'END_SENSITIVITY_LOW',
-              prefixPaddingMs: 100,
-              silenceDurationMs: 550,
+              // HIGH sensitivity ensures the very first word/turn ALWAYS triggers immediately
+              startOfSpeechSensitivity: 'START_SENSITIVITY_HIGH',
+              endOfSpeechSensitivity: 'END_SENSITIVITY_HIGH',
+              prefixPaddingMs: 250,
+              silenceDurationMs: 420,
             },
             activityHandling: 'START_OF_ACTIVITY_INTERRUPTS',
           },
@@ -680,6 +804,8 @@ wss.on('connection', (clientWs, _request, url) => {
       if (data.setupComplete) {
         setupDone = true;
         upstreamReady = true;
+        clearSetupTimer();
+        console.log(`[ws/live] Upstream ready on model: ${modelName}`);
         safeSendClient({ type: 'ready', model: modelName });
         while (pendingClientMessages.length > 0 && upstreamWs.readyState === WebSocket.OPEN) {
           upstreamWs.send(pendingClientMessages.shift());
@@ -696,6 +822,7 @@ wss.on('connection', (clientWs, _request, url) => {
       if (!sc) return;
 
       if (sc.interrupted) {
+        turnEndedEmitted = false;
         commitTurnToMongo();
         safeSendClient({ type: 'interrupted' });
         return;
@@ -703,19 +830,23 @@ wss.on('connection', (clientWs, _request, url) => {
 
       if (sc.inputTranscription?.text) {
         const t = sc.inputTranscription.text;
-        turnUserTranscript = turnUserTranscript ? `${turnUserTranscript} ${t}` : t;
+        turnEndedEmitted = false;
+        turnUserTranscript = appendTranscript(turnUserTranscript, t);
+        console.log(`[ws/live] User heard: ${t.slice(0, 80)}`);
         safeSendClient({ type: 'inputTranscript', text: t });
       }
 
       if (sc.outputTranscription?.text) {
         const t = sc.outputTranscription.text;
-        turnModelTranscript = turnModelTranscript ? `${turnModelTranscript} ${t}` : t;
+        turnEndedEmitted = false;
+        turnModelTranscript = appendTranscript(turnModelTranscript, t);
         safeSendClient({ type: 'outputTranscript', text: t });
       }
 
       const parts = sc.modelTurn?.parts || [];
       for (const part of parts) {
         if (part?.inlineData?.data && String(part.inlineData.mimeType || '').toLowerCase().startsWith('audio/')) {
+          turnEndedEmitted = false;
           safeSendClient({
             type: 'audio',
             data: part.inlineData.data,
@@ -724,13 +855,15 @@ wss.on('connection', (clientWs, _request, url) => {
         }
       }
 
-      if (sc.turnComplete || sc.generationComplete) {
+      if (sc.turnComplete && !turnEndedEmitted) {
+        turnEndedEmitted = true;
         commitTurnToMongo();
         safeSendClient({ type: 'turnComplete' });
       }
     });
 
     upstreamWs.on('close', (code, reason) => {
+      clearSetupTimer();
       if (closed) return;
       if (!setupDone && modelIndex < LIVE_MODELS.length) {
         console.warn(`[ws/live] Model ${modelName} closed before setup (${code}: ${reason}); trying fallback...`);
@@ -745,6 +878,7 @@ wss.on('connection', (clientWs, _request, url) => {
     });
 
     upstreamWs.on('error', (err) => {
+      clearSetupTimer();
       console.warn(`[ws/live] Upstream error on ${modelName}: ${err.message}`);
       if (!setupDone && modelIndex < LIVE_MODELS.length) {
         try { upstreamWs.close(); } catch {}
@@ -758,7 +892,7 @@ wss.on('connection', (clientWs, _request, url) => {
     const serialized = JSON.stringify(payloadObj);
     if (upstreamReady && upstreamWs && upstreamWs.readyState === WebSocket.OPEN) {
       upstreamWs.send(serialized);
-    } else if (pendingClientMessages.length < 30) {
+    } else if (pendingClientMessages.length < 60) {
       pendingClientMessages.push(serialized);
     }
   };
@@ -772,25 +906,46 @@ wss.on('connection', (clientWs, _request, url) => {
     }
 
     if (msg.type === 'audio' && typeof msg.data === 'string') {
-      forwardToUpstream({
-        realtimeInput: {
-          audio: {
-            mimeType: 'audio/pcm;rate=16000',
-            data: msg.data,
+      audioChunksIn++;
+      if (audioChunksIn === 1 || audioChunksIn % 100 === 0) {
+        console.log(`[ws/live] Audio frames received: ${audioChunksIn} (last b64 len=${msg.data.length})`);
+      }
+      if (activeModelName.includes('2.0')) {
+        forwardToUpstream({
+          realtimeInput: {
+            mediaChunks: [{ mimeType: 'audio/pcm;rate=16000', data: msg.data }],
           },
-        },
-      });
+        });
+      } else {
+        forwardToUpstream({
+          realtimeInput: {
+            audio: {
+              mimeType: 'audio/pcm;rate=16000',
+              data: msg.data,
+            },
+          },
+        });
+      }
     } else if (msg.type === 'video' && typeof msg.data === 'string') {
-      forwardToUpstream({
-        realtimeInput: {
-          video: {
-            mimeType: 'image/jpeg',
-            data: msg.data,
+      if (activeModelName.includes('2.0')) {
+        forwardToUpstream({
+          realtimeInput: {
+            mediaChunks: [{ mimeType: 'image/jpeg', data: msg.data }],
           },
-        },
-      });
+        });
+      } else {
+        forwardToUpstream({
+          realtimeInput: {
+            video: {
+              mimeType: 'image/jpeg',
+              data: msg.data,
+            },
+          },
+        });
+      }
     } else if (msg.type === 'text' && typeof msg.text === 'string' && msg.text.trim()) {
       const cleanText = sanitizeString(msg.text, 4000);
+      turnEndedEmitted = false;
       turnUserTranscript = cleanText;
       forwardToUpstream({
         clientContent: {
@@ -803,6 +958,8 @@ wss.on('connection', (clientWs, _request, url) => {
 
   clientWs.on('close', () => {
     closed = true;
+    clearSetupTimer();
+    clearInterval(heartbeatTimer);
     commitTurnToMongo();
     if (upstreamWs && upstreamWs.readyState === WebSocket.OPEN) {
       try { upstreamWs.close(1000, 'Client disconnected'); } catch {}
@@ -815,8 +972,26 @@ wss.on('connection', (clientWs, _request, url) => {
 // =============================================================================
 // Start Server
 // =============================================================================
+async function logAvailableModelsOnBoot() {
+  if (!GEMINI_API_KEY) return;
+  try {
+    const resp = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(GEMINI_API_KEY)}&pageSize=100`
+    );
+    const data = await resp.json();
+    const models = Array.isArray(data?.models) ? data.models : [];
+    const live = models
+      .filter((m) => (m.supportedGenerationMethods || []).includes('bidiGenerateContent'))
+      .map((m) => String(m.name || '').replace(/^models\//, ''));
+    console.log(`[Models] Live-capable (bidiGenerateContent) models on your API key: ${live.join(', ') || 'NONE'}`);
+  } catch (err) {
+    console.warn('[Models] Could not list models on boot:', err.message);
+  }
+}
+
 initMongo().finally(() => {
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`[Raj Dev Live AI Backend] Running on port ${PORT} (MongoDB: ${dbStatus})`);
+    logAvailableModelsOnBoot();
   });
 });

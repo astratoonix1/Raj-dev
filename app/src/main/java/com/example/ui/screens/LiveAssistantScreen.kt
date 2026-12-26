@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -38,14 +39,15 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
-import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
@@ -112,6 +114,7 @@ fun LiveAssistantScreen(
     onSnapAndAsk: (String?) -> Unit,
     onSendPrompt: (String) -> Unit,
     onSpeakMessage: (String, String) -> Unit,
+    onSaveToVault: (String) -> Unit = {},
     onOpenVoiceSheet: () -> Unit,
     onClearChat: () -> Unit,
     onDismissError: () -> Unit,
@@ -230,7 +233,7 @@ fun LiveAssistantScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Image(
-                painter = painterResource(id = R.drawable.img_rajdev_logo_1796829842747),
+                painter = painterResource(id = R.drawable.img_rajdev_photo),
                 contentDescription = stringResource(R.string.cd_brand_logo),
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -272,9 +275,9 @@ fun LiveAssistantScreen(
             Surface(
                 onClick = onOpenVoiceSheet,
                 shape = RoundedCornerShape(999.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.86f),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier.testTag("open_voice_selector_pill")
+                modifier = Modifier.testTag("open_settings_pill")
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -282,13 +285,13 @@ fun LiveAssistantScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.GraphicEq,
-                        contentDescription = stringResource(R.string.action_select_voice),
+                        imageVector = Icons.Filled.Settings,
+                        contentDescription = stringResource(R.string.action_settings),
                         tint = MaterialTheme.colorScheme.secondary,
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = selectedVoice.displayName,
+                        text = stringResource(R.string.action_settings),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
@@ -599,15 +602,23 @@ fun LiveAssistantScreen(
                     ConversationBubble(
                         entry = entry,
                         isSpeaking = uiState.speakingMessageId == entry.id,
-                        onSpeakClick = { onSpeakMessage(entry.id, entry.text) }
+                        onSpeakClick = { onSpeakMessage(entry.id, entry.text) },
+                        onSaveToVaultClick = {
+                            onSaveToVault(entry.text)
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.saved_to_vault_toast),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
                     )
                 }
             }
         }
 
-        // Studio Control Dock: Camera Vision, Gemini Live, Mute/Voice
+        // Studio Control Dock: Camera Vision, Live Voice, Mute/Settings
         Surface(
-            color = MaterialTheme.colorScheme.surface,
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
             shape = RoundedCornerShape(24.dp),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
             modifier = Modifier
@@ -729,11 +740,11 @@ fun LiveAssistantScreen(
                             ),
                             modifier = Modifier
                                 .size(52.dp)
-                                .testTag("dock_voice_selector_button")
+                                .testTag("dock_settings_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.GraphicEq,
-                                contentDescription = stringResource(R.string.action_select_voice)
+                                imageVector = Icons.Filled.Settings,
+                                contentDescription = stringResource(R.string.action_settings)
                             )
                         }
                     }
@@ -953,7 +964,7 @@ private fun QuickStarterChipsRow(onChipClick: (String) -> Unit) {
                     )
                 },
                 colors = AssistChipDefaults.assistChipColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
+                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
                     labelColor = MaterialTheme.colorScheme.onSurface
                 ),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
@@ -967,13 +978,14 @@ private fun QuickStarterChipsRow(onChipClick: (String) -> Unit) {
 private fun ConversationBubble(
     entry: ConversationEntry,
     isSpeaking: Boolean,
-    onSpeakClick: () -> Unit
+    onSpeakClick: () -> Unit,
+    onSaveToVaultClick: () -> Unit
 ) {
     val alignment = if (entry.isUser) Alignment.End else Alignment.Start
     val bubbleColor = if (entry.isUser) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f)
     } else {
-        MaterialTheme.colorScheme.surface
+        MaterialTheme.colorScheme.surface.copy(alpha = 0.86f)
     }
     val borderColor = if (entry.isUser) {
         MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
@@ -1039,8 +1051,22 @@ private fun ConversationBubble(
                 if (!entry.isUser && !entry.isStreaming && entry.text.isNotBlank()) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
+                        IconButton(
+                            onClick = onSaveToVaultClick,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .testTag("save_vault_message_${entry.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.BookmarkAdd,
+                                contentDescription = stringResource(R.string.action_save_to_vault),
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                         IconButton(
                             onClick = onSpeakClick,
                             modifier = Modifier

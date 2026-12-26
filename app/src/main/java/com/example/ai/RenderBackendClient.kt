@@ -6,7 +6,9 @@ import android.util.Log
 import com.example.data.GeminiVoiceOption
 import com.example.data.VoicePreferencesRepository
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -59,10 +61,12 @@ data class SimpleHistoryTurn(
 class RenderBackendClient {
 
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
+        .connectionPool(ConnectionPool(5, 5, TimeUnit.MINUTES))
+        .retryOnConnectionFailure(true)
+        .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(90, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
-        .pingInterval(20, TimeUnit.SECONDS)
+        .pingInterval(15, TimeUnit.SECONDS)
         .build()
 
     private fun Request.Builder.withAuth(accessKey: String): Request.Builder {
@@ -72,13 +76,39 @@ class RenderBackendClient {
         return this
     }
 
-    private fun parseErrorBody(raw: String?, fallback: String): String {
+    private fun looksLikeHtml(raw: String?): Boolean {
+        val trimmed = raw?.trimStart().orEmpty().lowercase()
+        return trimmed.startsWith("<!doctype") || trimmed.startsWith("<html") || trimmed.startsWith("<head")
+    }
+
+    private fun parseErrorBody(raw: String?, httpCode: Int, fallback: String): String {
+        if (httpCode == 404) {
+            return "Cloud API route not found (HTTP 404). Make sure Koyeb is deployed from the backend/ folder (Start Command: npm start)."
+        }
+        if (looksLikeHtml(raw)) {
+            return "This URL returned an HTML webpage instead of the Raj Dev API (HTTP $httpCode). Check your Koyeb server deployment."
+        }
         if (raw.isNullOrBlank()) return fallback
         return try {
             val obj = JSONObject(raw)
             obj.optString("error").ifBlank { fallback }
         } catch (_: Exception) {
             fallback
+        }
+    }
+
+    /**
+     * Lightweight pre-warm call to wake the Koyeb container and keep TLS/HTTP2 hot
+     * so the very first voice or chat turn gets an instant reply.
+     */
+    suspend fun warmUpConnection(rawUrl: String): Boolean = withContext(Dispatchers.IO) {
+        val baseUrl = VoicePreferencesRepository.normalizeBaseUrl(rawUrl)
+        if (baseUrl.isBlank()) return@withContext false
+        return@withContext try {
+            val req = Request.Builder().url("$baseUrl/health").get().build()
+            httpClient.newCall(req).execute().use { it.isSuccessful }
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -90,52 +120,70 @@ class RenderBackendClient {
                     ok = false,
                     aiConfigured = false,
                     mongoStatus = "not_configured",
-                    message = "Please enter your Render Server URL."
+                    message = "Please enter your Koyeb Server URL."
                 )
             }
-            try {
-                val request = Request.Builder()
-                    .url("$baseUrl/api/status")
-                    .withAuth(accessKey)
-                    .get()
-                    .build()
+            var lastError: Exception? = null
+            for (attempt in 0..1) {
+                try {
+                    val request = Request.Builder()
+                        .url("$baseUrl/api/status")
+                        .withAuth(accessKey)
+                        .get()
+                        .build()
 
-                httpClient.newCall(request).execute().use { response ->
-                    val bodyStr = response.body?.string().orEmpty()
-                    if (!response.isSuccessful) {
-                        val err = parseErrorBody(bodyStr, "Server returned HTTP ${response.code}")
+                    httpClient.newCall(request).execute().use { response ->
+                        val bodyStr = response.body?.string().orEmpty()
+                        val contentType = response.header("Content-Type").orEmpty().lowercase()
+                        if (!response.isSuccessful) {
+                            if (attempt == 0 && response.code in listOf(502, 503, 504)) {
+                                delay(900L)
+                                return@use
+                            }
+                            val err = parseErrorBody(bodyStr, response.code, "Server returned HTTP ${response.code}")
+                            return@withContext BackendHealthResult(
+                                ok = false,
+                                aiConfigured = false,
+                                mongoStatus = "error",
+                                message = err
+                            )
+                        }
+                        if (contentType.contains("text/html") || looksLikeHtml(bodyStr) || !bodyStr.trimStart().startsWith("{")) {
+                            return@withContext BackendHealthResult(
+                                ok = false,
+                                aiConfigured = false,
+                                mongoStatus = "error",
+                                message = "This server URL returned an HTML webpage instead of the Raj Dev API. Deploy the backend/ folder (Start Command: npm start)."
+                            )
+                        }
+                        val json = JSONObject(bodyStr)
+                        val aiReady = json.optBoolean("aiConfigured", false)
+                        val mongo = json.optString("mongodb", "not_configured")
+                        val statusMsg = buildString {
+                            append("Connected to Cloud Server")
+                            append(" · MongoDB: ")
+                            append(if (mongo == "connected") "Connected" else mongo)
+                            if (!aiReady) append(" (Add GEMINI_API_KEY in server env)")
+                        }
                         return@withContext BackendHealthResult(
-                            ok = false,
-                            aiConfigured = false,
-                            mongoStatus = "error",
-                            message = err
+                            ok = true,
+                            aiConfigured = aiReady,
+                            mongoStatus = mongo,
+                            message = statusMsg
                         )
                     }
-                    val json = JSONObject(bodyStr)
-                    val aiReady = json.optBoolean("aiConfigured", false)
-                    val mongo = json.optString("mongodb", "not_configured")
-                    val statusMsg = buildString {
-                        append("Connected to Render Server")
-                        append(" · MongoDB: ")
-                        append(if (mongo == "connected") "Connected" else mongo)
-                        if (!aiReady) append(" (Add GEMINI_API_KEY in Render)")
-                    }
-                    BackendHealthResult(
-                        ok = true,
-                        aiConfigured = aiReady,
-                        mongoStatus = mongo,
-                        message = statusMsg
-                    )
+                } catch (e: Exception) {
+                    lastError = e
+                    Log.w(TAG, "Connection check attempt ${attempt + 1} failed", e)
+                    if (attempt == 0) delay(900L)
                 }
-            } catch (e: Exception) {
-                Log.w(TAG, "Connection check failed", e)
-                BackendHealthResult(
-                    ok = false,
-                    aiConfigured = false,
-                    mongoStatus = "error",
-                    message = e.localizedMessage ?: "Could not reach Render server."
-                )
             }
+            BackendHealthResult(
+                ok = false,
+                aiConfigured = false,
+                mongoStatus = "error",
+                message = lastError?.localizedMessage ?: "Could not reach Cloud server."
+            )
         }
 
     suspend fun fetchMessages(
@@ -154,7 +202,10 @@ class RenderBackendClient {
         httpClient.newCall(request).execute().use { response ->
             val bodyStr = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                throw IOException(parseErrorBody(bodyStr, "Failed to load MongoDB messages (HTTP ${response.code})"))
+                throw IOException(parseErrorBody(bodyStr, response.code, "Failed to load MongoDB messages (HTTP ${response.code})"))
+            }
+            if (looksLikeHtml(bodyStr) || !bodyStr.trimStart().startsWith("{")) {
+                throw IOException("Render URL returned HTML instead of API JSON.")
             }
             val arr = JSONObject(bodyStr).optJSONArray("messages") ?: JSONArray()
             buildList {
@@ -213,7 +264,10 @@ class RenderBackendClient {
         httpClient.newCall(request).execute().use { response ->
             val bodyStr = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                throw IOException(parseErrorBody(bodyStr, "Failed to load MongoDB translations (HTTP ${response.code})"))
+                throw IOException(parseErrorBody(bodyStr, response.code, "Failed to load MongoDB translations (HTTP ${response.code})"))
+            }
+            if (looksLikeHtml(bodyStr) || !bodyStr.trimStart().startsWith("{")) {
+                throw IOException("Render URL returned HTML instead of API JSON.")
             }
             val arr = JSONObject(bodyStr).optJSONArray("translations") ?: JSONArray()
             buildList {
@@ -273,7 +327,7 @@ class RenderBackendClient {
             .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
             .build()
 
-        readSseStream(request, onChunk)
+        readSseStreamWithRetry(request, onChunk)
     }
 
     suspend fun streamTranslation(
@@ -300,7 +354,34 @@ class RenderBackendClient {
             .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
             .build()
 
-        readSseStream(request, onChunk)
+        readSseStreamWithRetry(request, onChunk)
+    }
+
+    private suspend fun readSseStreamWithRetry(
+        request: Request,
+        onChunk: (accumulated: String) -> Unit
+    ): String {
+        var lastError: IOException? = null
+        for (attempt in 0..1) {
+            var emittedAny = false
+            try {
+                return readSseStream(request) { chunk ->
+                    emittedAny = true
+                    onChunk(chunk)
+                }
+            } catch (e: IOException) {
+                lastError = e
+                val msg = e.message.orEmpty().lowercase()
+                val isAuthOrConfig = "unauthorized" in msg || "401" in msg || "404" in msg || "gemini_api_key" in msg
+                if (attempt == 0 && !emittedAny && !isAuthOrConfig) {
+                    Log.w(TAG, "Transient SSE failure on attempt 1 (${e.message}); retrying immediately...")
+                    delay(500L)
+                    continue
+                }
+                throw e
+            }
+        }
+        throw lastError ?: IOException("Stream failed on Cloud server.")
     }
 
     private fun readSseStream(
@@ -310,7 +391,11 @@ class RenderBackendClient {
         httpClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
                 val errBody = response.body?.string()
-                throw IOException(parseErrorBody(errBody, "Render server error (HTTP ${response.code})"))
+                throw IOException(parseErrorBody(errBody, response.code, "Cloud server error (HTTP ${response.code})"))
+            }
+            val contentType = response.header("Content-Type").orEmpty().lowercase()
+            if (contentType.contains("text/html")) {
+                throw IOException("Server URL returned an HTML webpage instead of the Raj Dev API. Deploy the backend/ folder.")
             }
             val source = response.body?.source() ?: throw IOException("Empty response stream from server.")
             val accumulated = StringBuilder()
@@ -319,11 +404,15 @@ class RenderBackendClient {
                 val line = source.readUtf8Line() ?: break
                 if (!line.startsWith("data:")) continue
                 val dataStr = line.removePrefix("data:").trim()
-                if (dataStr.isEmpty()) continue
+                if (dataStr.isEmpty() || dataStr == "[DONE]") continue
 
-                val json = JSONObject(dataStr)
+                val json = try {
+                    JSONObject(dataStr)
+                } catch (_: Exception) {
+                    continue
+                }
                 if (json.has("error")) {
-                    throw IOException(json.optString("error", "AI request failed on Render server."))
+                    throw IOException(json.optString("error", "AI request failed on Cloud server."))
                 }
                 val delta = json.optString("delta")
                 if (delta.isNotEmpty()) {
@@ -363,7 +452,7 @@ class RenderBackendClient {
         httpClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
                 val errBody = response.body?.string()
-                throw IOException(parseErrorBody(errBody, "TTS failed on Render server (HTTP ${response.code})"))
+                throw IOException(parseErrorBody(errBody, response.code, "TTS failed on Render server (HTTP ${response.code})"))
             }
             val bytes = response.body?.bytes() ?: throw IOException("Empty audio response from server.")
             val mimeType = response.header("Content-Type") ?: "audio/pcm;rate=24000"

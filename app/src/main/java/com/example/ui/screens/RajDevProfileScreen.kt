@@ -112,7 +112,7 @@ fun RajDevProfileScreen(
     var showAccessKey by remember { mutableStateOf(false) }
 
     LaunchedEffect(backendUrl) {
-        if (backendUrl.isNotBlank() && serverUrlInput.isBlank()) {
+        if (backendUrl.isNotBlank()) {
             serverUrlInput = backendUrl
         }
     }
@@ -152,7 +152,7 @@ fun RajDevProfileScreen(
         item {
             Surface(
                 shape = RoundedCornerShape(26.dp),
-                color = MaterialTheme.colorScheme.surface,
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
                 border = BorderStroke(
                     width = 1.5.dp,
                     brush = Brush.linearGradient(
@@ -172,7 +172,7 @@ fun RajDevProfileScreen(
                     horizontalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
                     Image(
-                        painter = painterResource(id = R.drawable.img_rajdev_logo_1796829842747),
+                        painter = painterResource(id = R.drawable.img_rajdev_photo),
                         contentDescription = stringResource(R.string.cd_brand_logo),
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
@@ -296,7 +296,7 @@ fun RajDevProfileScreen(
             Spacer(modifier = Modifier.height(8.dp))
             Surface(
                 shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.surface,
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
                 border = BorderStroke(
                     width = if (useCustomBackend) 1.5.dp else 1.dp,
                     color = if (useCustomBackend) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.outline
@@ -327,9 +327,9 @@ fun RajDevProfileScreen(
                             )
                             Text(
                                 text = if (useCustomBackend) {
-                                    "Active · 24/7 Live via Render + MongoDB"
+                                    "Active · 24/7 Live via Koyeb + MongoDB"
                                 } else {
-                                    "Connect your Render URL to run 24/7 without App Check errors"
+                                    "Connect your Koyeb URL to run 24/7 without App Check errors"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (useCustomBackend) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant
@@ -352,7 +352,7 @@ fun RajDevProfileScreen(
                         value = serverUrlInput,
                         onValueChange = { serverUrlInput = it },
                         label = { Text(stringResource(R.string.server_url_label)) },
-                        placeholder = { Text("https://rajdev-live-ai-backend.onrender.com") },
+                        placeholder = { Text("https://solar-sari-dminemraj-b234628b.cloud.mistral.run") },
                         singleLine = true,
                         shape = RoundedCornerShape(14.dp),
                         colors = OutlinedTextFieldDefaults.colors(
@@ -565,7 +565,7 @@ fun RajDevProfileScreen(
 
         item {
             Surface(
-                color = MaterialTheme.colorScheme.surface,
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
                 shape = RoundedCornerShape(18.dp),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                 modifier = Modifier.fillMaxWidth()
@@ -672,7 +672,7 @@ private fun ContactActionCard(
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = Modifier
             .fillMaxWidth()
@@ -732,7 +732,7 @@ private fun PermissionStatusRow(
 ) {
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = Modifier.fillMaxWidth()
     ) {
