@@ -53,6 +53,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.code.CodeStudioScreen
 import com.example.data.RajDevProfile
 import com.example.hub.HubViewModel
 import com.example.hub.ui.GamesHubScreen
@@ -134,6 +135,7 @@ private fun RajDevAppRoot(
     var currentTab by rememberSaveable { mutableStateOf(StudioDestination.LIVE) }
     var showVoiceSheet by rememberSaveable { mutableStateOf(false) }
     var showGamesHub by rememberSaveable { mutableStateOf(false) }
+    var showCodeStudio by rememberSaveable { mutableStateOf(false) }
 
     if (showGamesHub) {
         Scaffold(
@@ -144,6 +146,25 @@ private fun RajDevAppRoot(
                 hubViewModel = hubViewModel,
                 onAskOnlineAi = { prompt -> viewModel.askHubAiOneShot(prompt) },
                 onBack = { showGamesHub = false },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            )
+        }
+        return
+    }
+
+    if (showCodeStudio) {
+        Scaffold(
+            containerColor = ComposeColor.Transparent,
+            contentWindowInsets = WindowInsets.safeDrawing
+        ) { innerPadding ->
+            CodeStudioScreen(
+                isAiBusy = uiState.isCodeBusy,
+                onRequestAiAssist = { language, instruction, codeContext ->
+                    viewModel.assistCodeStudio(language, instruction, codeContext)
+                },
+                onBack = { showCodeStudio = false },
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
@@ -284,7 +305,10 @@ private fun RajDevAppRoot(
             voiceError = uiState.voiceError,
             autoSpeakReplies = prefs.autoSpeakReplies,
             useCustomBackend = prefs.useCustomBackend,
-            backendUrl = prefs.backendUrl,
+            backupApiKey = prefs.backupApiKey,
+            appUpdate = uiState.appUpdate,
+            isCheckingUpdate = uiState.isCheckingUpdate,
+            updateNotice = uiState.updateNotice,
             onAutoSpeakChange = viewModel::setAutoSpeak,
             onSelectVoice = { voice ->
                 viewModel.selectVoice(voice)
@@ -296,8 +320,17 @@ private fun RajDevAppRoot(
                 showVoiceSheet = false
                 showGamesHub = true
             },
+            onOpenCodeStudio = {
+                viewModel.dismissVoiceError()
+                showVoiceSheet = false
+                showCodeStudio = true
+            },
+            onSaveBackupApiKey = viewModel::saveBackupApiKey,
+            onCheckUpdate = viewModel::refreshAppUpdate,
+            onClearAllLocalData = viewModel::clearAllLocalData,
             onDismiss = {
                 viewModel.dismissVoiceError()
+                viewModel.dismissUpdateNotice()
                 showVoiceSheet = false
             }
         )
@@ -326,12 +359,14 @@ private fun StudioScreenContent(
             onToggleCameraLens = viewModel::toggleCameraLens,
             onCameraFrame = viewModel::onCameraFrameCaptured,
             onSnapAndAsk = viewModel::snapAndAnalyzeCamera,
+            onAnalyzePhoto = viewModel::analyzePickedPhoto,
             onSendPrompt = { viewModel.sendAssistantPrompt(it) },
             onSpeakMessage = viewModel::speakMessage,
             onSaveToVault = onSaveToVault,
             onOpenVoiceSheet = onOpenVoiceSheet,
             onClearChat = viewModel::clearConversation,
             onDismissError = viewModel::dismissAssistantError,
+            onDismissAlarmNotice = viewModel::dismissAlarmNotice,
             modifier = modifier
         )
 
@@ -362,11 +397,15 @@ private fun StudioScreenContent(
             backendStatusMessage = uiState.backendStatusMessage,
             backendStatusOk = uiState.backendStatusOk,
             isSyncingMongoHistory = uiState.isSyncingMongoHistory,
+            appUpdate = uiState.appUpdate,
+            isCheckingUpdate = uiState.isCheckingUpdate,
+            updateNotice = uiState.updateNotice,
             onSelectVoice = viewModel::selectVoice,
             onPreviewVoice = viewModel::previewVoice,
             onAutoSpeakChange = viewModel::setAutoSpeak,
             onSaveAndTestBackend = viewModel::saveAndTestBackend,
             onSyncMongoHistory = { viewModel.syncHistoryFromMongoDb() },
+            onCheckUpdate = viewModel::refreshAppUpdate,
             modifier = modifier
         )
     }

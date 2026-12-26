@@ -1,0 +1,666 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>Portrait</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #06070a;
+      touch-action: none;
+      user-select: none;
+      -webkit-tap-highlight-color: transparent;
+      font-family: ui-monospace, 'Courier New', Menlo, monospace;
+    }
+    #portrait {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="portrait" aria-hidden="true"></canvas>
+
+  <script>
+    window.PORTRAIT_SETTINGS = {
+      eyes: [
+        { x: 0.377, y: 0.452, w: 0.068, h: 0.024 },
+        { x: 0.535, y: 0.436, w: 0.068, h: 0.024 }
+      ],
+      face: { x: 0.47, y: 0.50, w: 0.17, h: 0.21 },
+      mouth: { x: 0.472, y: 0.580, w: 0.145, h: 0.036, angle: -0.095 },
+      wind: { x: 0.5, y: -0.1 },
+      body: [
+        [[0.261, 0.419], [0.261, 0.292], [0.307, 0.219], [0.43, 0.16], [0.574, 0.187], [0.645, 0.273], [0.676, 0.406], [0.605, 0.383], [0.441, 0.31], [0.338, 0.346]],
+        [[0.0, 1.0], [0.041, 0.82], [0.338, 0.629], [0.353, 0.656], [0.43, 0.729], [0.574, 0.72], [0.656, 0.602], [0.85, 0.729], [1.0, 0.82], [1.0, 1.0]],
+        [[0.318, 0.565], [0.389, 0.629], [0.482, 0.656], [0.594, 0.602], [0.645, 0.52], [0.615, 0.656], [0.482, 0.711], [0.369, 0.656]]
+      ]
+    };
+  </script>
+
+  <script>
+    (() => {
+      "use strict";
+
+      const RAMP = "  .:-~=+*?!7%8@0";
+      const SCRAMBLE = "RAJDEV";
+      const NAME = "RAJDEV";
+      const nameAt = (i) => NAME[Math.abs(i | 0) % NAME.length];
+      const FONT = "'Courier New', ui-monospace, Menlo, monospace";
+      const CHAR_ASPECT = 0.6;
+      const CHAR_SIZE = 7.6;
+      const FACE_CHAR_SIZE = 4.8;
+      const REVEAL_SECONDS = 1.1;
+
+      const canvas = document.getElementById("portrait");
+      const ctx = canvas.getContext("2d");
+
+      let settings = window.PORTRAIT_SETTINGS || {};
+      let image = null;
+      let faceDetail = null;
+      let cells = [];
+      let grid = [];
+      let eyes = [];
+      let cols = 0, rows = 0, cellW = 0, cellH = 0, offsetX = 0, offsetY = 0;
+      let stage = { x: 0, y: 0, w: 0, h: 0 };
+      let bg = { cols: 0, rows: 0, w: 0, h: 0, skip: null };
+      let grain = null;
+      let startTime = performance.now();
+      let previousFrame = startTime;
+
+      let targetMouthLevel = 0;
+      let currentMouthLevel = 0;
+      let isSpeaking = false;
+      let speakingGlow = 0;
+
+      const eyeAuto = { x: 0, y: 0, nextSwitch: 0 };
+      const gaze = { x: 0, y: 0 };
+      const dust = Array.from({ length: 56 }, () => ({
+        x: Math.random(),
+        y: Math.random(),
+        s: 0.25 + Math.random() * 0.85,
+        p: Math.random() * 6.28
+      }));
+
+      const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+      const smooth = (a, b, x) => {
+        const t = clamp((x - a) / (b - a), 0, 1);
+        return t * t * (3 - 2 * t);
+      };
+      const easeOut = (x) => 1 - Math.pow(1 - clamp(x, 0, 1), 3);
+      const hash = (a, b, c = 0) => {
+        const s = Math.sin(a * 127.1 + b * 311.7 + c * 74.7) * 43758.5453;
+        return s - Math.floor(s);
+      };
+
+      const pointInPoly = (x, y, poly) => {
+        let inside = false;
+        for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+          const [xi, yi] = poly[i], [xj, yj] = poly[j];
+          if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) {
+            inside = !inside;
+          }
+        }
+        return inside;
+      };
+
+      // Silent internal hooks controlled strictly by real voice audio from the app
+      window.setMouth = (level) => {
+        const n = Number(level);
+        if (!Number.isFinite(n)) return;
+        targetMouthLevel = clamp(n, 0, 5);
+      };
+
+      window.setSpeakingState = (speaking) => {
+        isSpeaking = Boolean(speaking);
+        if (!isSpeaking) targetMouthLevel = 0;
+      };
+
+      window.loadPortraitImage = (dataUrl) => {
+        if (typeof dataUrl !== "string" || !dataUrl.startsWith("data:image/")) return;
+        const img = new Image();
+        img.onload = () => {
+          image = img;
+          startTime = performance.now();
+          build();
+        };
+        img.src = dataUrl;
+      };
+
+      function getMouthConfig() {
+        return settings.mouth || { x: 0.472, y: 0.580, w: 0.145, h: 0.036, angle: -0.095 };
+      }
+
+      function build() {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const W = Math.max(1, window.innerWidth);
+        const H = Math.max(1, window.innerHeight);
+        canvas.width = Math.round(W * dpr);
+        canvas.height = Math.round(H * dpr);
+        canvas.style.width = W + "px";
+        canvas.style.height = H + "px";
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        stage = { x: 0, y: 0, w: W, h: H };
+        if (!image) return;
+
+        const imgAspect = image.width / image.height;
+        const coverScale = Math.max(W / imgAspect, H);
+        const portraitH = coverScale * 1.06;
+        rows = clamp(Math.round(portraitH / CHAR_SIZE), 44, 118);
+        cols = Math.round((rows * imgAspect) / CHAR_ASPECT);
+        cellH = portraitH / rows;
+        cellW = cellH * CHAR_ASPECT;
+        offsetX = (W - cols * cellW) / 2;
+        offsetY = (H - rows * cellH) * 0.42;
+
+        const off = document.createElement("canvas");
+        off.width = cols;
+        off.height = rows;
+        const octx = off.getContext("2d", { willReadFrequently: true });
+        octx.imageSmoothingQuality = "high";
+        octx.drawImage(image, 0, 0, cols, rows);
+        const px = octx.getImageData(0, 0, cols, rows).data;
+
+        const lumAt = (c, r) => {
+          const j = (clamp(r, 0, rows - 1) * cols + clamp(c, 0, cols - 1)) * 4;
+          return (0.299 * px[j] + 0.587 * px[j + 1] + 0.114 * px[j + 2]) / 255;
+        };
+        const localMean = (c, r) => {
+          let sum = 0, n = 0;
+          for (let y = r - 2; y <= r + 2; y++) {
+            for (let x = c - 3; x <= c + 3; x++) {
+              sum += lumAt(x, y);
+              n++;
+            }
+          }
+          return sum / n;
+        };
+
+        const face = settings.face || { x: 0.47, y: 0.50, w: 0.17, h: 0.21 };
+        const fcx = face.x * cols, fcy = face.y * rows;
+        cells = [];
+        grid = Array.from({ length: rows }, () => new Array(cols).fill(null));
+
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) {
+            const i = (r * cols + c) * 4;
+            const R = px[i], G = px[i + 1], B = px[i + 2];
+            const base = lumAt(c, r);
+            const detail = base - localMean(c, r);
+            const lum = clamp(base + detail * 1.45, 0, 1);
+
+            const cell = { c, r, R, G, B, lum, fade: 1 };
+            const fd = Math.hypot((c - fcx) / (face.w * cols), (r - fcy) / (face.h * rows));
+            const onBody = (settings.body || []).some((poly) => pointInPoly(c / cols, r / rows, poly));
+            cell.hair = fd > 0.9 && lum < 0.35 && !onBody
+              ? clamp((fd - 0.9) * 1.4, 0, 1) * smooth(fcy - face.h * rows, rows * 0.72, r)
+              : 0;
+            cell.body = r / rows;
+            cell.delay = 0.08 + clamp(fd / 3.4, 0, 1) * (REVEAL_SECONDS - 0.45) + hash(c, r) * 0.22;
+            cell.seed = hash(r, c, 7);
+            if (cell.hair) {
+              const strand = Math.floor((c + Math.sin(r * 0.08) * 2.5) / 1.5);
+              cell.sPhase = hash(strand, 1) * 6.283;
+              cell.sSpeed = 0.6 + hash(strand, 2) * 0.8;
+              cell.strand = strand;
+              cell.windSide = smooth(face.x - 0.05, face.x + 0.3, c / cols);
+              cell.sAmp = (0.55 + hash(strand, 3) * 0.8) * (0.3 + 0.7 * cell.windSide);
+            }
+            const angle = Math.atan2((cell.r - fcy) * cellH, (cell.c - fcx) * cellW) + (cell.seed - 0.5) * 1.2;
+            const distance = Math.min(stage.w, stage.h) * (0.14 + cell.seed * 0.24);
+            cell.arrivalX = Math.cos(angle) * distance;
+            cell.arrivalY = Math.sin(angle) * distance;
+            cell.depth = 0.2 + cell.lum * 0.5 + (cell.hair || 0) * 0.3;
+            cells.push(cell);
+            grid[r][c] = cell;
+          }
+        }
+
+        const sorted = cells.map((k) => k.lum).sort((a, b) => a - b);
+        const lo = sorted[Math.floor(sorted.length * 0.03)] || 0;
+        const hi = sorted[Math.floor(sorted.length * 0.97)] || 1;
+        for (const k of cells) {
+          k.lum = clamp((k.lum - lo) / (hi - lo || 1), 0, 1);
+          const n = clamp((k.lum - 0.04) / 0.92, 0, 1);
+          const ink = 0.26 + 0.74 * Math.pow(n, 0.85);
+          k.ink = ink;
+          k.ch = Math.round(ink * (RAMP.length - 1)) > 0 ? nameAt(k.c) : " ";
+
+          const grey = (k.R + k.G + k.B) / 3, sat = 1.32;
+          let r = grey + (k.R - grey) * sat;
+          let g = grey + (k.G - grey) * sat;
+          let b = grey + (k.B - grey) * sat;
+          const m = Math.max(r, g, b, 1);
+          const value = 115 + ink * 140;
+          r = clamp((r / m) * value, 0, 255) | 0;
+          g = clamp((g / m) * value, 0, 255) | 0;
+          b = clamp((b / m) * value, 0, 255) | 0;
+          k.color = `rgb(${r},${g},${b})`;
+        }
+
+        bg.h = cellH * 2;
+        bg.w = bg.h * CHAR_ASPECT;
+        bg.cols = Math.ceil(stage.w / bg.w);
+        bg.rows = Math.ceil(stage.h / bg.h);
+        bg.skip = new Uint8Array(bg.cols * bg.rows);
+
+        grain = document.createElement("canvas");
+        grain.width = grain.height = 140;
+        const gctx = grain.getContext("2d");
+        const imgData = gctx.createImageData(140, 140);
+        for (let i = 0; i < imgData.data.length; i += 4) {
+          const v = Math.random() * 255;
+          imgData.data[i] = imgData.data[i + 1] = imgData.data[i + 2] = v;
+          imgData.data[i + 3] = 255;
+        }
+        gctx.putImageData(imgData, 0, 0);
+        grain = ctx.createPattern(grain, "repeat");
+
+        buildFaceDetail(face);
+        buildEyes();
+      }
+
+      function buildFaceDetail(face) {
+        const portraitHeight = rows * cellH;
+        const detailRows = clamp(Math.round(portraitHeight / FACE_CHAR_SIZE), 48, 220);
+        const detailCols = clamp(Math.round(detailRows * image.width / image.height / CHAR_ASPECT), 1, 360);
+        const samples = document.createElement("canvas");
+        samples.width = detailCols;
+        samples.height = detailRows;
+        const sctx = samples.getContext("2d", { willReadFrequently: true });
+        sctx.imageSmoothingQuality = "high";
+        sctx.drawImage(image, 0, 0, detailCols, detailRows);
+        const pixels = sctx.getImageData(0, 0, detailCols, detailRows).data;
+
+        const scale = Math.min(
+          portraitHeight / image.height * Math.min(window.devicePixelRatio || 1, 2),
+          1200 / Math.max(image.width, image.height)
+        );
+        faceDetail = document.createElement("canvas");
+        faceDetail.width = Math.max(1, Math.round(image.width * scale));
+        faceDetail.height = Math.max(1, Math.round(image.height * scale));
+        const dctx = faceDetail.getContext("2d");
+        const gw = faceDetail.width / detailCols;
+        const gh = faceDetail.height / detailRows;
+
+        dctx.fillStyle = "#06070a";
+        dctx.fillRect(0, 0, faceDetail.width, faceDetail.height);
+        dctx.font = `bold ${gh}px ${FONT}`;
+        dctx.textBaseline = "top";
+
+        for (let row = 0; row < detailRows; row++) {
+          for (let col = 0; col < detailCols; col++) {
+            const idx = (row * detailCols + col) * 4;
+            const red = pixels[idx], green = pixels[idx + 1], blue = pixels[idx + 2];
+            const lum = (red * 0.299 + green * 0.587 + blue * 0.114) / 255;
+            const brightness = 52 + lum * 203;
+            const mx = Math.max(red, green, blue, 1);
+            dctx.fillStyle = `rgb(${Math.round(red / mx * brightness)},${Math.round(green / mx * brightness)},${Math.round(blue / mx * brightness)})`;
+            dctx.globalAlpha = 0.44;
+            dctx.fillRect(col * gw, row * gh, gw + 0.5, gh + 0.5);
+            dctx.globalAlpha = 1;
+            dctx.fillText(nameAt(col), col * gw, row * gh);
+          }
+        }
+
+        dctx.globalCompositeOperation = "destination-in";
+        dctx.translate(face.x * faceDetail.width, face.y * faceDetail.height);
+        dctx.scale(
+          Math.max(face.w || 0.17, 0.12) * faceDetail.width * 1.75,
+          Math.max(face.h || 0.21, 0.16) * faceDetail.height * 1.38
+        );
+        const mask = dctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+        mask.addColorStop(0, "rgba(0,0,0,1)");
+        mask.addColorStop(0.75, "rgba(0,0,0,1)");
+        mask.addColorStop(1, "rgba(0,0,0,0)");
+        dctx.fillStyle = mask;
+        dctx.fillRect(-10, -10, 20, 20);
+      }
+
+      function buildEyes() {
+        eyes = (settings.eyes || []).map((e) => {
+          const cx = e.x * cols, cy = e.y * rows;
+          const rx = (e.w * cols) / 2;
+          const ry = Math.max((e.h * rows) / 2, 1.5);
+          const list = [];
+          for (let r = Math.floor(cy - ry); r <= Math.ceil(cy + ry); r++) {
+            for (let c = Math.floor(cx - rx); c <= Math.ceil(cx + rx); c++) {
+              const cell = grid[r] && grid[r][c];
+              if (!cell) continue;
+              const u = (c - cx) / rx, v = (r - cy) / ry;
+              if (u * u + v * v <= 1) {
+                cell.eye = { u, v };
+                list.push(cell);
+              }
+            }
+          }
+          const lid = grid[Math.round(cy - ry - 1.5)]?.[Math.round(cx)] || list[0];
+          for (const cell of list) cell.eye.lid = lid;
+          return { cells: list, cx, cy, rx, ry };
+        });
+      }
+
+      function blinkAmount(t) {
+        const period = 3.4;
+        const n = Math.floor(t / period);
+        const local = t - n * period - hash(n, 3) * 1.0;
+        const one = (x) => (x > 0 && x < 0.21 ? Math.sin((x / 0.21) * Math.PI) : 0);
+        return Math.max(one(local), hash(n, 9) > 0.65 ? one(local - 0.28) : 0);
+      }
+
+      function animateDetailEyes(blink) {
+        const W = cols * cellW, H = rows * cellH;
+        const sx = faceDetail.width / W, sy = faceDetail.height / H;
+        for (const e of eyes) {
+          const x = (e.cx + 0.5) * cellW, y = (e.cy + 0.5) * cellH;
+          const rx = e.rx * cellW * 1.02, ry = e.ry * cellH * 1.22;
+          ctx.save();
+          ctx.beginPath();
+          ctx.ellipse(offsetX + x, offsetY + y, rx, ry, 0, 0, Math.PI * 2);
+          ctx.clip();
+          ctx.drawImage(faceDetail, offsetX + gaze.x * rx * 0.34, offsetY + gaze.y * ry * 0.24, W, H);
+          if (blink > 0.02) {
+            const lid = ry * 2 * blink;
+            ctx.drawImage(
+              faceDetail,
+              (x - rx) * sx, (y + ry * 1.5) * sy, rx * 2 * sx, ry * 2 * blink * sy,
+              offsetX + x - rx, offsetY + y - ry, rx * 2, lid
+            );
+            ctx.fillStyle = "rgba(38,18,10,0.38)";
+            ctx.fillRect(offsetX + x - rx, offsetY + y - ry, rx * 2, lid);
+            ctx.strokeStyle = "#1a100c";
+            ctx.lineWidth = Math.max(1.6, ry * 0.2);
+            ctx.beginPath();
+            ctx.moveTo(offsetX + x - rx, offsetY + y - ry + lid * 0.72);
+            ctx.quadraticCurveTo(
+              offsetX + x, offsetY + y - ry + lid * 0.72 + ry * 0.32,
+              offsetX + x + rx, offsetY + y - ry + lid * 0.72
+            );
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+      }
+
+      function animateDetailMouth(level0to5) {
+        const open = clamp(level0to5 / 5, 0, 1);
+        if (open <= 0.008 || !faceDetail) return;
+
+        const m = getMouthConfig();
+        const W = cols * cellW, H = rows * cellH;
+        const cx = offsetX + m.x * W;
+        const cy = offsetY + m.y * H;
+        const rx = (m.w * W) * 0.5;
+        const baseRy = Math.max(4, (m.h * H) * 0.5);
+        const angle = m.angle || 0;
+
+        const openCurve = Math.pow(open, 0.9);
+        const jawDrop = openCurve * baseRy * 2.55;
+        const openRy = Math.max(1.6, openCurve * baseRy * 1.58);
+        const lipWidth = rx * (0.86 + openCurve * 0.12);
+
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(angle);
+
+        // Shift lower lip & chin smoothly downward
+        ctx.save();
+        ctx.beginPath();
+        ctx.ellipse(0, baseRy * 2.1 + jawDrop * 0.45, rx * 1.45, baseRy * 3.1 + jawDrop * 0.5, 0, 0, Math.PI * 2);
+        ctx.clip();
+        ctx.translate(0, jawDrop);
+        ctx.rotate(-angle);
+        ctx.translate(-cx, -cy);
+        ctx.drawImage(faceDetail, offsetX, offsetY, W, H);
+        ctx.restore();
+
+        // Organic mouth cavity
+        const cavityPath = () => {
+          ctx.beginPath();
+          ctx.moveTo(-lipWidth, 0);
+          ctx.quadraticCurveTo(0, -openRy * 0.42, lipWidth, 0);
+          ctx.quadraticCurveTo(0, openRy * 1.98, -lipWidth, 0);
+          ctx.closePath();
+        };
+
+        ctx.save();
+        cavityPath();
+        ctx.clip();
+
+        const cavGrad = ctx.createRadialGradient(0, openRy * 0.5, openRy * 0.1, 0, openRy * 0.45, lipWidth * 1.05);
+        cavGrad.addColorStop(0, "#1c080a");
+        cavGrad.addColorStop(0.65, "#0d0405");
+        cavGrad.addColorStop(1, "#040102");
+        ctx.fillStyle = cavGrad;
+        ctx.fillRect(-lipWidth - 4, -openRy - 4, lipWidth * 2 + 8, openRy * 3.5 + 8);
+
+        if (open > 0.2) {
+          const teethAlpha = clamp((open - 0.2) * 1.3, 0, 0.85);
+          const teethH = Math.min(openRy * 0.52, baseRy * 0.56);
+          ctx.fillStyle = `rgba(238, 226, 214, ${teethAlpha * 0.76})`;
+          ctx.beginPath();
+          ctx.ellipse(0, -openRy * 0.08, lipWidth * 0.68, teethH, 0, 0, Math.PI);
+          ctx.fill();
+        }
+
+        if (open > 0.44) {
+          const tongueAlpha = clamp((open - 0.44) * 1.45, 0, 0.68);
+          ctx.fillStyle = `rgba(128, 44, 48, ${tongueAlpha})`;
+          ctx.beginPath();
+          ctx.ellipse(0, openRy * 1.15, lipWidth * 0.56, openRy * 0.54, 0, Math.PI, Math.PI * 2);
+          ctx.fill();
+        }
+
+        const glyphSize = Math.max(4.5, cellH * 0.56);
+        ctx.font = `bold ${glyphSize}px ${FONT}`;
+        ctx.textBaseline = "middle";
+        ctx.fillStyle = "rgba(190, 120, 110, 0.28)";
+        const stepX = glyphSize * CHAR_ASPECT * 1.15;
+        const stepY = glyphSize * 0.95;
+        let charIdx = 0;
+        for (let yy = -openRy * 0.3; yy <= openRy * 1.5; yy += stepY) {
+          for (let xx = -lipWidth * 0.85; xx <= lipWidth * 0.85; xx += stepX) {
+            ctx.fillText(nameAt(charIdx++), xx, yy);
+          }
+        }
+        ctx.restore();
+
+        cavityPath();
+        ctx.strokeStyle = "rgba(32, 14, 12, 0.78)";
+        ctx.lineWidth = Math.max(1.2, baseRy * 0.14);
+        ctx.stroke();
+
+        ctx.restore();
+      }
+
+      function frame(now) {
+        requestAnimationFrame(frame);
+        const delta = clamp((now - previousFrame) / 1000, 0, 0.05);
+        previousFrame = now;
+        const W = stage.w, H = stage.h;
+        const t = (now - startTime) / 1000;
+
+        const mouthEase = 1 - Math.exp(-26 * delta);
+        currentMouthLevel += (targetMouthLevel - currentMouthLevel) * mouthEase;
+        if (Math.abs(targetMouthLevel - currentMouthLevel) < 0.01) {
+          currentMouthLevel = targetMouthLevel;
+        }
+        const glowTarget = isSpeaking ? (0.45 + 0.55 * (currentMouthLevel / 5)) : 0;
+        speakingGlow += (glowTarget - speakingGlow) * (1 - Math.exp(-10 * delta));
+
+        ctx.fillStyle = "#06070a";
+        ctx.fillRect(0, 0, W, H);
+
+        // Ambient studio radial aura
+        const aura = ctx.createRadialGradient(W * 0.5, H * 0.48, H * 0.08, W * 0.5, H * 0.5, Math.max(W, H) * 0.65);
+        aura.addColorStop(0, `rgba(255, 200, 110, ${0.08 + speakingGlow * 0.12})`);
+        aura.addColorStop(0.55, `rgba(64, 156, 255, ${0.05 + speakingGlow * 0.07})`);
+        aura.addColorStop(1, "rgba(0,0,0,0)");
+        ctx.fillStyle = aura;
+        ctx.fillRect(0, 0, W, H);
+
+        if (!cells.length) return;
+
+        const face = settings.face || { x: 0.47, y: 0.50 };
+        const intro = easeOut(t / (REVEAL_SECONDS + 0.8));
+        const fx = offsetX + face.x * cols * cellW;
+        const fy = offsetY + face.y * rows * cellH;
+        const zoom = 1 + (1 - intro) * 0.25 + speakingGlow * 0.025;
+
+        const swayPhase = Math.sin(t * 0.72) + 0.35 * Math.sin(t * 0.31);
+        const swayX = swayPhase * 8.5;
+        const swayY = Math.cos(t * 0.52) * 3.8;
+        const swayRot = swayPhase * 0.018;
+        const breathe = Math.sin(t * 1.35);
+
+        ctx.save();
+        ctx.translate(fx + swayX, fy + swayY);
+        ctx.rotate(swayRot);
+        ctx.scale(zoom, zoom);
+        ctx.translate(-fx, -fy);
+
+        if (t >= eyeAuto.nextSwitch) {
+          const patterns = [
+            [0, 0], [-0.85, 0.04], [0.85, -0.04], [0, -0.2],
+            [-0.65, -0.1], [0.7, 0.08], [0, 0.08]
+          ];
+          const pick = patterns[Math.floor(hash(Math.floor(t * 10), 17) * patterns.length)];
+          eyeAuto.x = pick[0];
+          eyeAuto.y = pick[1];
+          eyeAuto.nextSwitch = t + 1.4 + hash(Math.floor(t * 10), 29) * 1.8;
+        }
+
+        const targetX = eyeAuto.x + Math.sin(t * 1.1) * 0.14;
+        const targetY = eyeAuto.y + Math.cos(t * 0.85) * 0.1;
+        const gazeEase = 1 - Math.exp(-7.5 * delta);
+        gaze.x += (targetX - gaze.x) * gazeEase;
+        gaze.y += (targetY - gaze.y) * gazeEase;
+
+        const blink = blinkAmount(t);
+        const wind = settings.wind || { x: 0.5, y: -0.1 };
+        const chestX = offsetX + cols * cellW * 0.5;
+
+        ctx.font = `bold ${cellH * 1.12}px ${FONT}`;
+        ctx.textBaseline = "top";
+        let lastStyle = "";
+        const glowing = [];
+
+        for (const cell of cells) {
+          const p = (t - cell.delay) / 0.85;
+          if (p <= 0) continue;
+          let ch = cell.ch, color = cell.color, alpha = cell.fade;
+          if (p < 1) {
+            alpha *= smooth(0, 0.3, p);
+            if (p < 0.72) ch = SCRAMBLE[(Math.floor(t * 22 + cell.seed * 100)) % SCRAMBLE.length];
+          }
+          let x = offsetX + cell.c * cellW;
+          let y = offsetY + cell.r * cellH;
+          let glow = 0;
+          if (p < 1) {
+            const scatter = 1 - easeOut(p);
+            x += cell.arrivalX * scatter * 0.65;
+            y += cell.arrivalY * scatter * 0.65;
+            glow = Math.sin(p * Math.PI) * 0.55;
+          }
+          const lower = smooth(0.45, 1, cell.body);
+          y -= breathe * 2.2 * lower;
+          x += (x - chestX) * 0.004 * breathe * lower;
+
+          if (cell.hair) {
+            const w = cell.hair * cell.sAmp;
+            const sp = cell.sSpeed, ph = cell.sPhase;
+            const gust = Math.pow(0.5 + 0.5 * Math.sin(t * sp + ph - cell.r * 0.09), 2);
+            x += wind.x * gust * 2.0 * w * cellW;
+            y += wind.y * gust * 2.0 * w * cellH * 0.55;
+          }
+
+          if (cell.eye && p >= 1) {
+            const src = grid[cell.r - Math.round(gaze.y)]?.[cell.c - Math.round(gaze.x * 2)];
+            if (src && src.eye && Math.abs(cell.eye.u) < 0.85) { ch = src.ch; color = src.color; }
+            const lidLine = -1 + 2.2 * blink;
+            if (cell.eye.v < lidLine - 0.35 && cell.eye.lid) { ch = cell.eye.lid.ch; color = cell.eye.lid.color; }
+            else if (cell.eye.v < lidLine + 0.35 && blink > 0.05) { ch = "-"; color = "#2a2a2a"; }
+          }
+
+          if (p >= 1 && hash(cell.c, cell.r, Math.floor(t * 4)) > 0.9965) {
+            glow = Math.max(glow, 0.5 + speakingGlow * 0.35);
+          }
+
+          if (ch === " ") continue;
+          const styleKey = color + alpha;
+          if (styleKey !== lastStyle) {
+            ctx.fillStyle = color;
+            ctx.globalAlpha = alpha;
+            lastStyle = styleKey;
+          }
+          ctx.fillText(ch, x, y);
+          if (glow > 0.03) glowing.push(ch, x, y, glow);
+        }
+
+        ctx.fillStyle = "#ffe5ad";
+        for (let i = 0; i < glowing.length; i += 4) {
+          ctx.globalAlpha = Math.min(1, glowing[i + 3] * 0.72);
+          ctx.fillText(glowing[i], glowing[i + 1], glowing[i + 2]);
+        }
+        ctx.globalAlpha = 1;
+        ctx.restore();
+
+        // Crisp talking face & lip-sync overlay
+        if (faceDetail) {
+          ctx.save();
+          ctx.translate(fx + swayX, fy + swayY);
+          ctx.rotate(swayRot);
+          ctx.scale(zoom, zoom);
+          ctx.translate(-fx, -fy);
+          ctx.imageSmoothingQuality = "high";
+          ctx.globalAlpha = smooth(0.18, 0.95, t);
+          ctx.drawImage(faceDetail, offsetX, offsetY, cols * cellW, rows * cellH);
+          animateDetailEyes(blink);
+          animateDetailMouth(currentMouthLevel);
+          ctx.restore();
+        }
+
+        // Subtle floating dust particles
+        ctx.fillStyle = `rgba(255, 224, 150, ${0.22 + speakingGlow * 0.2})`;
+        for (const d of dust) {
+          const dx = ((d.x + t * 0.006 * d.s) % 1) * W;
+          const dy = ((d.y - t * 0.01 * d.s + 1) % 1) * H + Math.sin(t * 0.6 + d.p) * 5;
+          ctx.fillRect(dx, dy, d.s * 1.6, d.s * 1.6);
+        }
+
+        // Cinematic frame vignette
+        const vig = ctx.createRadialGradient(W * 0.5, H * 0.46, Math.min(W, H) * 0.28, W * 0.5, H * 0.5, Math.max(W, H) * 0.68);
+        vig.addColorStop(0, "rgba(0,0,0,0)");
+        vig.addColorStop(1, "rgba(4,5,8,0.68)");
+        ctx.fillStyle = vig;
+        ctx.fillRect(0, 0, W, H);
+
+        if (grain) {
+          ctx.save();
+          ctx.globalAlpha = 0.045;
+          ctx.globalCompositeOperation = "overlay";
+          ctx.fillStyle = grain;
+          ctx.fillRect(0, 0, W, H);
+          ctx.restore();
+        }
+      }
+
+      let resizeTimer;
+      window.addEventListener("resize", () => {
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(build, 140);
+      });
+
+      build();
+      requestAnimationFrame(frame);
+    })();
+  </script>
+</body>
+</html>

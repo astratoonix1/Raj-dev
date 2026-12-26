@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai.AppUpdateInfo
 import com.example.ai.CommunicationAudioManager
 import com.example.ai.GeminiAiEngine
 import com.example.ai.GeneratedSpeechAudio
@@ -18,6 +19,7 @@ import com.example.data.GeminiVoiceOption
 import com.example.data.RajDevProfile
 import com.example.data.UserStudioPreferences
 import com.example.data.VoicePreferencesRepository
+import com.example.util.DeviceActionHelper
 import com.google.firebase.ai.type.Content
 import com.google.firebase.ai.type.LiveSession
 import com.google.firebase.ai.type.PublicPreviewAPI
@@ -76,6 +78,8 @@ data class RajDevUiState(
     val liveState: LiveConnectionState = LiveConnectionState.IDLE,
     val activeLiveMode: LiveSessionMode = LiveSessionMode.NONE,
     val audioLevel: Float = 0f,
+    val outputAudioLevel: Float = 0f,
+    val isSpeakingOutput: Boolean = false,
     val isCameraEnabled: Boolean = false,
     val useFrontCamera: Boolean = false,
     val isSendingText: Boolean = false,
@@ -83,6 +87,7 @@ data class RajDevUiState(
     val liveOutputCaption: String = "",
     val messages: List<ConversationEntry> = emptyList(),
     val assistantError: String? = null,
+    val alarmNotice: String? = null,
 
     // Voice playback (TTS) state
     val speakingMessageId: String? = null,
@@ -101,11 +106,15 @@ data class RajDevUiState(
     val translationHistory: List<TranslationRecord> = emptyList(),
     val isSpeakingTranslation: Boolean = false,
 
-    // Render + MongoDB Cloud Backend status
+    // Cloud Backend & App Update status
     val isTestingBackend: Boolean = false,
     val backendStatusMessage: String? = null,
     val backendStatusOk: Boolean = false,
-    val isSyncingMongoHistory: Boolean = false
+    val isSyncingMongoHistory: Boolean = false,
+    val appUpdate: AppUpdateInfo = AppUpdateInfo(),
+    val isCheckingUpdate: Boolean = false,
+    val updateNotice: String? = null,
+    val isCodeBusy: Boolean = false
 )
 
 @OptIn(PublicPreviewAPI::class)
@@ -141,6 +150,12 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
 
     @Volatile
     private var voiceTurnFallbackActive: Boolean = false
+
+    @Volatile
+    private var userRequestedLiveStop: Boolean = false
+
+    @Volatile
+    private var liveReconnectAttempts: Int = 0
 
     @Volatile
     private var currentDeviceId: String = "rajdev_default"
@@ -193,7 +208,15 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             liveAudioPipeline.audioLevel.collect { level ->
                 if (!renderLiveActive) {
-                    _uiState.update { it.copy(audioLevel = level) }
+                    _uiState.update { state ->
+                        val isSpeakingFallback = state.liveState == LiveConnectionState.LIVE_SPEAKING &&
+                            !voiceTurnFallbackActive
+                        state.copy(
+                            audioLevel = level,
+                            outputAudioLevel = if (isSpeakingFallback) level else state.outputAudioLevel,
+                            isSpeakingOutput = if (isSpeakingFallback) true else state.isSpeakingOutput
+                        )
+                    }
                 }
             }
         }
@@ -204,10 +227,48 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
         }
+        viewModelScope.launch {
+            renderLivePipeline.outputAudioLevel.collect { level ->
+                if (renderLiveActive) {
+                    _uiState.update { state ->
+                        val speaking = level > 0.015f || state.liveState == LiveConnectionState.LIVE_SPEAKING
+                        state.copy(
+                            outputAudioLevel = if (speaking) level else 0f,
+                            isSpeakingOutput = speaking
+                        )
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
+            audioPlayer.audioLevel.collect { level ->
+                val ttsPlaying = _uiState.value.let {
+                    it.speakingMessageId != null ||
+                        it.previewingVoiceId != null ||
+                        it.isSpeakingTranslation ||
+                        voiceTurnFallbackActive
+                }
+                if (ttsPlaying || !renderLiveActive) {
+                    _uiState.update { state ->
+                        val liveSpeaking = !renderLiveActive &&
+                            !voiceTurnFallbackActive &&
+                            state.liveState == LiveConnectionState.LIVE_SPEAKING
+                        if (!liveSpeaking) {
+                            state.copy(
+                                outputAudioLevel = level,
+                                isSpeakingOutput = level > 0.015f
+                            )
+                        } else {
+                            state
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // -------------------------------------------------------------------------
-    // Render + MongoDB Backend Configuration & Sync
+    // Cloud Backend Configuration, App Updates, Backup Key & Sync
     // -------------------------------------------------------------------------
 
     private fun autoConnectRenderBackend(url: String, accessKey: String) {
@@ -216,7 +277,7 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update {
                 it.copy(
                     isTestingBackend = true,
-                    backendStatusMessage = "Connecting to Koyeb server…"
+                    backendStatusMessage = "Connecting to cloud service…"
                 )
             }
             // Pre-warm TLS/HTTP2 & container before checking status
@@ -230,11 +291,87 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
                 it.copy(
                     isTestingBackend = false,
                     backendStatusOk = result.ok,
-                    backendStatusMessage = result.message
+                    backendStatusMessage = result.message,
+                    appUpdate = result.appUpdate
                 )
             }
             if (result.ok) {
                 syncHistoryFromMongoDb(url, accessKey)
+            }
+        }
+    }
+
+    fun refreshAppUpdate() {
+        val url = preferences.value.backendUrl
+        if (url.isBlank()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCheckingUpdate = true, updateNotice = null) }
+            try {
+                val info = renderClient.fetchAppUpdate(url)
+                _uiState.update {
+                    it.copy(
+                        isCheckingUpdate = false,
+                        appUpdate = info,
+                        updateNotice = if (info.available) {
+                            val ver = info.latestVersion.ifBlank { "latest" }
+                            "Update available (v$ver). Tap Download Update to install."
+                        } else {
+                            "You are on the latest version."
+                        }
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isCheckingUpdate = false,
+                        updateNotice = "Could not check for updates right now."
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissUpdateNotice() {
+        _uiState.update { it.copy(updateNotice = null) }
+    }
+
+    fun dismissAlarmNotice() {
+        _uiState.update { it.copy(alarmNotice = null) }
+    }
+
+    fun saveBackupApiKey(apiKey: String) {
+        viewModelScope.launch {
+            preferencesRepo.setBackupApiKey(apiKey)
+            _uiState.update {
+                it.copy(
+                    updateNotice = if (apiKey.isBlank()) {
+                        "Backup API key cleared."
+                    } else {
+                        "Backup API key saved locally for automatic quota failover."
+                    }
+                )
+            }
+        }
+    }
+
+    fun clearAllLocalData() {
+        liveJob?.cancel()
+        voiceTurnProcessingJob?.cancel()
+        textJob?.cancel()
+        translateJob?.cancel()
+        ttsJob?.cancel()
+        userRequestedLiveStop = true
+        viewModelScope.launch {
+            stopLiveSessionInternal()
+            preferencesRepo.clearAllLocalData()
+            chatHistory.clear()
+            simpleHistory.clear()
+            currentDeviceId = preferencesRepo.ensureDeviceId()
+            lastSyncedBackendKey = ""
+            _uiState.update {
+                RajDevUiState(
+                    updateNotice = "All local data and cache cleared from this device."
+                )
             }
         }
     }
@@ -264,7 +401,7 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update {
                 it.copy(
                     backendStatusOk = false,
-                    backendStatusMessage = "Please enter your Koyeb Server URL (e.g. https://solar-sari-dminemraj-b234628b.cloud.mistral.run)."
+                    backendStatusMessage = "Please enter a valid HTTPS server URL."
                 )
             }
             return
@@ -274,7 +411,7 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update {
                 it.copy(
                     isTestingBackend = true,
-                    backendStatusMessage = "Connecting to Koyeb server & MongoDB…"
+                    backendStatusMessage = "Connecting to cloud service…"
                 )
             }
             val result = renderClient.testConnection(normalizedUrl, accessKey)
@@ -290,6 +427,7 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
                         isTestingBackend = false,
                         backendStatusOk = true,
                         backendStatusMessage = result.message,
+                        appUpdate = result.appUpdate,
                         assistantError = null,
                         translatorError = null
                     )
@@ -372,14 +510,33 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun isRemoteOverloadOrSleepError(raw: String?): Boolean {
+        val m = raw.orEmpty().lowercase()
+        return "astratoonix" in m ||
+            "sleeping mode" in m ||
+            "heavy load" in m ||
+            "overloaded" in m ||
+            "high demand" in m ||
+            "unavailable" in m ||
+            "quota" in m ||
+            "rate limit" in m ||
+            "too many requests" in m ||
+            "resource_exhausted" in m ||
+            "resource exhausted" in m ||
+            "429" in m ||
+            "503" in m ||
+            "504" in m
+    }
+
     private fun enhanceErrorMessage(raw: String?): String {
         val msg = raw.orEmpty()
-        return if (!preferences.value.isRenderBackendActive &&
-            "app check" in msg.lowercase()
-        ) {
-            "$msg — Connect your Render + MongoDB server in the Raj Dev tab for permanent 24/7 access."
-        } else {
-            msg.ifBlank { "Request failed. Please try again." }
+        val lower = msg.lowercase()
+        return when {
+            "astratoonix" in lower || "sleeping mode" in lower || "heavy load" in lower ->
+                "Cloud service is temporarily busy. Please try again in a moment or switch to Live mode."
+            !preferences.value.isRenderBackendActive && "app check" in lower ->
+                "$msg — Connect your cloud service in the Raj Dev tab for uninterrupted access."
+            else -> msg.ifBlank { "Request failed. Please try again." }
         }
     }
 
@@ -390,52 +547,104 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
         onChunk: (accumulated: String) -> Unit
     ): String {
         val prefs = preferences.value
-        return if (prefs.isRenderBackendActive) {
-            renderClient.streamChat(
-                baseUrl = prefs.backendUrl,
-                accessKey = prefs.backendAccessKey,
-                deviceId = currentDeviceId,
-                history = simpleHistory.toList(),
-                prompt = userPrompt,
-                image = image,
-                preferFast = preferFastLatency,
-                onChunk = onChunk
-            )
-        } else {
-            aiEngine.streamAssistantReply(
-                history = chatHistory.toList(),
-                userPrompt = userPrompt,
-                image = image,
-                preferFastLatency = preferFastLatency,
-                onChunk = onChunk
-            )
+        val localTime = DeviceActionHelper.getFormattedLocalDateTime()
+        if (prefs.isRenderBackendActive) {
+            var emittedAny = false
+            try {
+                return renderClient.streamChat(
+                    baseUrl = prefs.backendUrl,
+                    accessKey = prefs.backendAccessKey,
+                    backupApiKey = prefs.backupApiKey,
+                    deviceId = currentDeviceId,
+                    history = simpleHistory.toList(),
+                    prompt = userPrompt,
+                    image = image,
+                    preferFast = preferFastLatency,
+                    localTime = localTime,
+                    onChunk = { chunk ->
+                        emittedAny = true
+                        onChunk(chunk)
+                    }
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (remoteErr: Exception) {
+                if (emittedAny) throw remoteErr
+                Log.w(TAG, "Cloud backend chat failed (${remoteErr.message}); trying built-in Cloud fallback...")
+                return try {
+                    aiEngine.streamAssistantReply(
+                        history = chatHistory.toList(),
+                        userPrompt = "[Current device time: $localTime]\n$userPrompt",
+                        image = image,
+                        preferFastLatency = preferFastLatency,
+                        onChunk = onChunk
+                    )
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (fallbackErr: Exception) {
+                    Log.w(TAG, "Built-in Cloud fallback also failed: ${fallbackErr.message}")
+                    if (isRemoteOverloadOrSleepError(remoteErr.message)) {
+                        throw IllegalStateException(enhanceErrorMessage(remoteErr.message))
+                    }
+                    throw remoteErr
+                }
+            }
         }
+        return aiEngine.streamAssistantReply(
+            history = chatHistory.toList(),
+            userPrompt = "[Current device time: $localTime]\n$userPrompt",
+            image = image,
+            preferFastLatency = preferFastLatency,
+            onChunk = onChunk
+        )
     }
 
     /**
      * One-shot online AI helper for the Games, Tournaments & Notes Hub.
-     * Reuses the active Render + MongoDB or built-in Cloud backend without modifying main chat history.
+     * Reuses the active cloud backend with automatic built-in Cloud failover without modifying main chat history.
      */
     suspend fun askHubAiOneShot(prompt: String): Result<String> {
         val clean = prompt.trim()
         if (clean.isBlank()) return Result.failure(IllegalArgumentException("Prompt cannot be empty."))
         return try {
             val prefs = preferences.value
+            val localTime = DeviceActionHelper.getFormattedLocalDateTime()
             val reply = if (prefs.isRenderBackendActive) {
-                renderClient.streamChat(
-                    baseUrl = prefs.backendUrl,
-                    accessKey = prefs.backendAccessKey,
-                    deviceId = currentDeviceId,
-                    history = emptyList(),
-                    prompt = clean,
-                    image = null,
-                    preferFast = false,
-                    onChunk = {}
-                )
+                try {
+                    renderClient.streamChat(
+                        baseUrl = prefs.backendUrl,
+                        accessKey = prefs.backendAccessKey,
+                        backupApiKey = prefs.backupApiKey,
+                        deviceId = currentDeviceId,
+                        history = emptyList(),
+                        prompt = clean,
+                        image = null,
+                        preferFast = false,
+                        localTime = localTime,
+                        onChunk = {}
+                    )
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (remoteErr: Exception) {
+                    Log.w(TAG, "Hub cloud call failed (${remoteErr.message}); trying built-in Cloud fallback...")
+                    try {
+                        aiEngine.streamAssistantReply(
+                            history = emptyList(),
+                            userPrompt = "[Current device time: $localTime]\n$clean",
+                            image = null,
+                            preferFastLatency = false,
+                            onChunk = {}
+                        )
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (_: Exception) {
+                        throw remoteErr
+                    }
+                }
             } else {
                 aiEngine.streamAssistantReply(
                     history = emptyList(),
-                    userPrompt = clean,
+                    userPrompt = "[Current device time: $localTime]\n$clean",
                     image = null,
                     preferFastLatency = false,
                     onChunk = {}
@@ -453,6 +662,83 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /**
+     * Coding Workspace AI assistant supporting large (up to 10,000-line) local code files
+     * with automatic failover to the built-in Cloud engine.
+     */
+    suspend fun assistCodeStudio(
+        language: String,
+        instruction: String,
+        codeContext: String
+    ): Result<String> {
+        val cleanInstruction = instruction.trim()
+        if (cleanInstruction.isBlank()) {
+            return Result.failure(IllegalArgumentException("Please enter what you want the code assistant to do."))
+        }
+        val fallbackPrompt = buildString {
+            appendLine("You are a senior software engineer inside Raj Dev Code Studio.")
+            appendLine("Language: $language")
+            appendLine("Task: $cleanInstruction")
+            if (codeContext.isNotBlank()) {
+                appendLine("Current file context (trimmed if huge):")
+                appendLine(codeContext.take(120_000))
+            }
+            appendLine("Return clean, complete, production-ready code with brief comments.")
+        }
+        _uiState.update { it.copy(isCodeBusy = true) }
+        return try {
+            val prefs = preferences.value
+            val reply = if (prefs.isRenderBackendActive) {
+                try {
+                    renderClient.requestCodeAssist(
+                        baseUrl = prefs.backendUrl,
+                        accessKey = prefs.backendAccessKey,
+                        backupApiKey = prefs.backupApiKey,
+                        language = language,
+                        instruction = cleanInstruction,
+                        codeContext = codeContext
+                    )
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (remoteErr: Exception) {
+                    Log.w(TAG, "Code Studio cloud call failed (${remoteErr.message}); trying built-in Cloud fallback...")
+                    try {
+                        aiEngine.streamAssistantReply(
+                            history = emptyList(),
+                            userPrompt = fallbackPrompt,
+                            image = null,
+                            preferFastLatency = false,
+                            onChunk = {}
+                        )
+                    } catch (c: CancellationException) {
+                        throw c
+                    } catch (_: Exception) {
+                        throw remoteErr
+                    }
+                }
+            } else {
+                aiEngine.streamAssistantReply(
+                    history = emptyList(),
+                    userPrompt = fallbackPrompt,
+                    image = null,
+                    preferFastLatency = false,
+                    onChunk = {}
+                )
+            }
+            if (reply.isBlank()) {
+                Result.failure(IllegalStateException("AI returned empty code output."))
+            } else {
+                Result.success(reply.trim())
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(enhanceErrorMessage(e.localizedMessage)))
+        } finally {
+            _uiState.update { it.copy(isCodeBusy = false) }
+        }
+    }
+
     private suspend fun streamTranslationRouted(
         text: String,
         sourceLang: String,
@@ -461,25 +747,48 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
         onChunk: (accumulated: String) -> Unit
     ): String {
         val prefs = preferences.value
-        return if (prefs.isRenderBackendActive) {
-            renderClient.streamTranslation(
-                baseUrl = prefs.backendUrl,
-                accessKey = prefs.backendAccessKey,
-                deviceId = currentDeviceId,
-                text = text,
-                sourceLang = sourceLang,
-                targetLang = targetLang,
-                isLiveVoice = isLiveVoice,
-                onChunk = onChunk
-            )
-        } else {
-            aiEngine.streamTranslation(
-                text = text,
-                sourceLang = sourceLang,
-                targetLang = targetLang,
-                onChunk = onChunk
-            )
+        if (prefs.isRenderBackendActive) {
+            var emittedAny = false
+            try {
+                return renderClient.streamTranslation(
+                    baseUrl = prefs.backendUrl,
+                    accessKey = prefs.backendAccessKey,
+                    backupApiKey = prefs.backupApiKey,
+                    deviceId = currentDeviceId,
+                    text = text,
+                    sourceLang = sourceLang,
+                    targetLang = targetLang,
+                    isLiveVoice = isLiveVoice,
+                    onChunk = { chunk ->
+                        emittedAny = true
+                        onChunk(chunk)
+                    }
+                )
+            } catch (c: CancellationException) {
+                throw c
+            } catch (remoteErr: Exception) {
+                if (emittedAny) throw remoteErr
+                Log.w(TAG, "Cloud translation failed (${remoteErr.message}); trying built-in Cloud fallback...")
+                return try {
+                    aiEngine.streamTranslation(
+                        text = text,
+                        sourceLang = sourceLang,
+                        targetLang = targetLang,
+                        onChunk = onChunk
+                    )
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (_: Exception) {
+                    throw remoteErr
+                }
+            }
         }
+        return aiEngine.streamTranslation(
+            text = text,
+            sourceLang = sourceLang,
+            targetLang = targetLang,
+            onChunk = onChunk
+        )
     }
 
     private suspend fun synthesizeSpeechRouted(
@@ -487,16 +796,29 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
         voice: GeminiVoiceOption
     ): GeneratedSpeechAudio {
         val prefs = preferences.value
-        return if (prefs.isRenderBackendActive) {
-            renderClient.synthesizeSpeech(
-                baseUrl = prefs.backendUrl,
-                accessKey = prefs.backendAccessKey,
-                text = text,
-                voice = voice
-            )
-        } else {
-            aiEngine.synthesizeSpeech(text, voice)
+        if (prefs.isRenderBackendActive) {
+            try {
+                return renderClient.synthesizeSpeech(
+                    baseUrl = prefs.backendUrl,
+                    accessKey = prefs.backendAccessKey,
+                    backupApiKey = prefs.backupApiKey,
+                    text = text,
+                    voice = voice
+                )
+            } catch (c: CancellationException) {
+                throw c
+            } catch (remoteErr: Exception) {
+                Log.w(TAG, "Cloud TTS failed (${remoteErr.message}); trying built-in Cloud fallback...")
+                return try {
+                    aiEngine.synthesizeSpeech(text, voice)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (_: Exception) {
+                    throw remoteErr
+                }
+            }
         }
+        return aiEngine.synthesizeSpeech(text, voice)
     }
 
     fun currentVoice(): GeminiVoiceOption =
@@ -656,11 +978,15 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
         stopAudioPlayback()
         liveJob?.cancel()
         voiceTurnProcessingJob?.cancel()
+        userRequestedLiveStop = false
+        liveReconnectAttempts = 0
         liveJob = viewModelScope.launch {
-            stopLiveSessionInternal()
+            stopLiveSessionInternal(resetUserStopFlag = false)
             val voice = currentVoice()
+            val localTime = DeviceActionHelper.getFormattedLocalDateTime()
             val instruction = when (mode) {
-                LiveSessionMode.ASSISTANT -> RajDevProfile.ASSISTANT_SYSTEM_INSTRUCTION
+                LiveSessionMode.ASSISTANT ->
+                    "${RajDevProfile.ASSISTANT_SYSTEM_INSTRUCTION}\nCurrent device date and time: $localTime."
                 LiveSessionMode.TRANSLATOR -> RajDevProfile.buildLiveTranslatorInstruction(
                     _uiState.value.sourceLang,
                     _uiState.value.targetLang
@@ -683,41 +1009,70 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
 
             val prefs = preferences.value
             if (prefs.isRenderBackendActive) {
-                try {
-                    commAudioManager.enterCommunicationMode()
-                    renderLiveActive = true
-                    voiceTurnFallbackActive = false
-                    renderLivePipeline.run(
-                        baseUrl = prefs.backendUrl,
-                        accessKey = prefs.backendAccessKey,
-                        deviceId = currentDeviceId,
-                        mode = if (mode == LiveSessionMode.TRANSLATOR) "translator" else "assistant",
-                        voice = voice,
-                        sourceLang = _uiState.value.sourceLang,
-                        targetLang = _uiState.value.targetLang,
-                        onConnected = {
-                            _uiState.update { it.copy(liveState = LiveConnectionState.LIVE_LISTENING) }
-                        },
-                        callbacks = createLiveAudioCallbacks(mode)
-                    )
-                    if (renderLiveActive && _uiState.value.activeLiveMode == mode) {
-                        switchToVoiceTurnFallback(mode)
-                    }
-                } catch (e: CancellationException) {
-                    if (e is TimeoutCancellationException) {
-                        Log.w(TAG, "Render Live WebSocket timed out; activating continuous voice mode", e)
-                        switchToVoiceTurnFallback(mode)
-                    } else {
-                        throw e
-                    }
-                } catch (e: Exception) {
-                    Log.w(TAG, "Render Live WebSocket error: ${e.message}", e)
-                    val msg = e.localizedMessage.orEmpty()
-                    if ("401" in msg || "unauthorized" in msg.lowercase() || "gemini_api_key" in msg.lowercase()) {
-                        setLiveError(mode, msg)
-                        stopLiveSessionInternal()
-                    } else {
-                        switchToVoiceTurnFallback(mode)
+                commAudioManager.enterCommunicationMode()
+                while (!userRequestedLiveStop) {
+                    try {
+                        renderLiveActive = true
+                        voiceTurnFallbackActive = false
+                        val refreshTime = DeviceActionHelper.getFormattedLocalDateTime()
+                        renderLivePipeline.run(
+                            baseUrl = prefs.backendUrl,
+                            accessKey = prefs.backendAccessKey,
+                            backupApiKey = prefs.backupApiKey,
+                            deviceId = currentDeviceId,
+                            mode = if (mode == LiveSessionMode.TRANSLATOR) "translator" else "assistant",
+                            voice = voice,
+                            sourceLang = _uiState.value.sourceLang,
+                            targetLang = _uiState.value.targetLang,
+                            localTime = refreshTime,
+                            onConnected = {
+                                liveReconnectAttempts = 0
+                                _uiState.update { it.copy(liveState = LiveConnectionState.LIVE_LISTENING) }
+                            },
+                            callbacks = createLiveAudioCallbacks(mode)
+                        )
+                        if (userRequestedLiveStop) return@launch
+                        // Transparent auto-reconnect for non-stop live conversations
+                        liveReconnectAttempts++
+                        if (liveReconnectAttempts > 3) {
+                            Log.w(TAG, "Live WS closed repeatedly; switching to continuous voice turn mode")
+                            switchToVoiceTurnFallback(mode)
+                            return@launch
+                        }
+                        _uiState.update {
+                            it.copy(
+                                liveState = LiveConnectionState.CONNECTING,
+                                outputAudioLevel = 0f,
+                                isSpeakingOutput = false
+                            )
+                        }
+                        delay(450L * liveReconnectAttempts)
+                    } catch (e: CancellationException) {
+                        if (e is TimeoutCancellationException) {
+                            liveReconnectAttempts++
+                            if (liveReconnectAttempts > 2 || userRequestedLiveStop) {
+                                Log.w(TAG, "Cloud Live WebSocket timed out; activating continuous voice mode", e)
+                                if (!userRequestedLiveStop) switchToVoiceTurnFallback(mode)
+                                return@launch
+                            }
+                            delay(600L)
+                        } else {
+                            throw e
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Cloud Live WebSocket error: ${e.message}", e)
+                        val msg = e.localizedMessage.orEmpty()
+                        if ("401" in msg || "unauthorized" in msg.lowercase()) {
+                            setLiveError(mode, msg)
+                            stopLiveSessionInternal()
+                            return@launch
+                        }
+                        liveReconnectAttempts++
+                        if (liveReconnectAttempts > 2 || userRequestedLiveStop) {
+                            if (!userRequestedLiveStop) switchToVoiceTurnFallback(mode)
+                            return@launch
+                        }
+                        delay(700L * liveReconnectAttempts)
                     }
                 }
                 return@launch
@@ -765,14 +1120,16 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
                 if (state.liveState == LiveConnectionState.MUTED ||
                     state.liveState == LiveConnectionState.IDLE
                 ) {
-                    state
+                    state.copy(outputAudioLevel = 0f, isSpeakingOutput = false)
                 } else {
                     state.copy(
                         liveState = if (speaking) {
                             LiveConnectionState.LIVE_SPEAKING
                         } else {
                             LiveConnectionState.LIVE_LISTENING
-                        }
+                        },
+                        outputAudioLevel = if (speaking) state.outputAudioLevel else 0f,
+                        isSpeakingOutput = speaking
                     )
                 }
             }
@@ -787,9 +1144,16 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         override fun onSessionClosing() {
-            viewModelScope.launch {
-                if (_uiState.value.activeLiveMode == mode) {
-                    switchToVoiceTurnFallback(mode)
+            if (userRequestedLiveStop) return
+            if (renderLiveActive) {
+                // Closing the current socket causes startLiveSession()'s reconnect loop
+                // to spin up a fresh session seamlessly without dropping the user.
+                renderLivePipeline.stop()
+            } else {
+                viewModelScope.launch {
+                    if (_uiState.value.activeLiveMode == mode && !userRequestedLiveStop) {
+                        switchToVoiceTurnFallback(mode)
+                    }
                 }
             }
         }
@@ -918,10 +1282,37 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
         return overlap >= 0.8f
     }
 
+    private fun tryHandleLocalDeviceAction(prompt: String): Boolean {
+        val parsed = DeviceActionHelper.parseAlarmCommand(prompt) ?: return false
+        val launched = DeviceActionHelper.launchSystemAlarm(getApplication(), parsed)
+        val formattedTime = DeviceActionHelper.formatTime12Hour(parsed.hour24, parsed.minute)
+        val reply = if (launched) {
+            "Opening your Clock app to set an alarm for $formattedTime (${parsed.label})."
+        } else {
+            "I recognized your alarm request for $formattedTime (${parsed.label}), but could not open the Clock app on this device."
+        }
+        _uiState.update { state ->
+            state.copy(
+                messages = state.messages +
+                    ConversationEntry(isUser = true, text = prompt.trim()) +
+                    ConversationEntry(isUser = false, text = reply),
+                alarmNotice = if (launched) "Alarm opened for $formattedTime" else reply,
+                assistantError = null
+            )
+        }
+        return true
+    }
+
     private fun processVoiceTurnUtterance(mode: LiveSessionMode, spokenText: String) {
         if (isLikelyEcho(spokenText)) {
             Log.d(TAG, "Ignoring echo transcript: $spokenText")
             listenForNextVoiceTurn(mode)
+            return
+        }
+        if (mode == LiveSessionMode.ASSISTANT && tryHandleLocalDeviceAction(spokenText)) {
+            if (voiceTurnFallbackActive && _uiState.value.activeLiveMode == mode) {
+                listenForNextVoiceTurn(mode)
+            }
             return
         }
         voiceTurnProcessingJob?.cancel()
@@ -1198,13 +1589,18 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun commitLiveTurnTranscripts(mode: LiveSessionMode) {
+        var finalizedAlarmPrompt: String? = null
         _uiState.update { state ->
             if (mode == LiveSessionMode.ASSISTANT) {
                 var msgs = state.messages
                 if (state.liveInputCaption.isNotBlank()) {
+                    val userLine = state.liveInputCaption.trim()
+                    if (DeviceActionHelper.parseAlarmCommand(userLine) != null) {
+                        finalizedAlarmPrompt = userLine
+                    }
                     msgs = msgs + ConversationEntry(
                         isUser = true,
-                        text = state.liveInputCaption.trim(),
+                        text = userLine,
                         isLiveTranscript = true
                     )
                 }
@@ -1244,6 +1640,14 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
                 state
             }
         }
+        finalizedAlarmPrompt?.let { alarmText ->
+            val parsed = DeviceActionHelper.parseAlarmCommand(alarmText) ?: return@let
+            val launched = DeviceActionHelper.launchSystemAlarm(getApplication(), parsed)
+            val timeStr = DeviceActionHelper.formatTime12Hour(parsed.hour24, parsed.minute)
+            _uiState.update {
+                it.copy(alarmNotice = if (launched) "Alarm opened for $timeStr" else "Recognized alarm for $timeStr")
+            }
+        }
     }
 
     private fun appendTranscriptChunk(existing: String, delta: String): String {
@@ -1259,6 +1663,7 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun stopLiveSession() {
+        userRequestedLiveStop = true
         liveJob?.cancel()
         voiceTurnProcessingJob?.cancel()
         viewModelScope.launch {
@@ -1266,7 +1671,10 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private suspend fun stopLiveSessionInternal() {
+    private suspend fun stopLiveSessionInternal(resetUserStopFlag: Boolean = true) {
+        if (resetUserStopFlag) {
+            userRequestedLiveStop = true
+        }
         voiceTurnFallbackActive = false
         renderLiveActive = false
         renderLivePipeline.stop()
@@ -1316,6 +1724,9 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
             state.copy(
                 liveState = LiveConnectionState.IDLE,
                 activeLiveMode = LiveSessionMode.NONE,
+                audioLevel = 0f,
+                outputAudioLevel = 0f,
+                isSpeakingOutput = false,
                 messages = msgs,
                 liveInputCaption = "",
                 liveOutputCaption = "",
@@ -1391,6 +1802,12 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
         sendAssistantPrompt(prompt = prompt, attachedImage = frame)
     }
 
+    fun analyzePickedPhoto(bitmap: Bitmap, customPrompt: String? = null) {
+        val prompt = customPrompt?.takeIf { it.isNotBlank() }
+            ?: "Analyze this image in detail in natural Hinglish/English. Read any text or explain any code/UI visible."
+        sendAssistantPrompt(prompt = prompt, attachedImage = bitmap)
+    }
+
     // -------------------------------------------------------------------------
     // Multimodal Text & Vision Chat
     // -------------------------------------------------------------------------
@@ -1398,6 +1815,10 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
     fun sendAssistantPrompt(prompt: String, attachedImage: Bitmap? = null) {
         val trimmed = prompt.trim()
         if (trimmed.isEmpty()) return
+
+        if (attachedImage == null && tryHandleLocalDeviceAction(trimmed)) {
+            return
+        }
 
         if (attachedImage == null &&
             _uiState.value.activeLiveMode == LiveSessionMode.ASSISTANT &&
@@ -1766,6 +2187,7 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         super.onCleared()
+        userRequestedLiveStop = true
         voiceTurnFallbackActive = false
         renderLiveActive = false
         liveJob?.cancel()

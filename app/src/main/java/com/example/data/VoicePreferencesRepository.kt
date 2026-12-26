@@ -25,6 +25,7 @@ data class UserStudioPreferences(
     val useCustomBackend: Boolean = true,
     val backendUrl: String = VoicePreferencesRepository.DEFAULT_BACKEND_URL,
     val backendAccessKey: String = VoicePreferencesRepository.defaultBackendAccessKey(),
+    val backupApiKey: String = "",
     val deviceId: String = ""
 ) {
     val isRenderBackendActive: Boolean
@@ -41,6 +42,7 @@ class VoicePreferencesRepository(private val context: Context) {
         val USE_CUSTOM_BACKEND = booleanPreferencesKey("use_custom_backend")
         val BACKEND_URL = stringPreferencesKey("backend_url")
         val BACKEND_ACCESS_KEY = stringPreferencesKey("backend_access_key")
+        val BACKUP_API_KEY = stringPreferencesKey("backup_api_key")
         val DEVICE_ID = stringPreferencesKey("device_id")
     }
 
@@ -63,6 +65,7 @@ class VoicePreferencesRepository(private val context: Context) {
             useCustomBackend = effectiveUseBackend,
             backendUrl = effectiveUrl,
             backendAccessKey = effectiveKey,
+            backupApiKey = prefs[Keys.BACKUP_API_KEY]?.trim().orEmpty(),
             deviceId = prefs[Keys.DEVICE_ID] ?: ""
         )
     }
@@ -96,6 +99,12 @@ class VoicePreferencesRepository(private val context: Context) {
         }
     }
 
+    suspend fun setBackupApiKey(apiKey: String) {
+        context.rajDevDataStore.edit { prefs ->
+            prefs[Keys.BACKUP_API_KEY] = apiKey.trim()
+        }
+    }
+
     suspend fun setBackendConfig(
         enabled: Boolean,
         url: String,
@@ -106,6 +115,22 @@ class VoicePreferencesRepository(private val context: Context) {
             prefs[Keys.USE_CUSTOM_BACKEND] = enabled && normalized.isNotBlank()
             prefs[Keys.BACKEND_URL] = normalized
             prefs[Keys.BACKEND_ACCESS_KEY] = accessKey.trim()
+        }
+    }
+
+    /**
+     * Wipes local preferences, cached files, and saved local workspace files (mirrors Android Clear Data).
+     */
+    suspend fun clearAllLocalData() {
+        context.rajDevDataStore.edit { it.clear() }
+        try {
+            context.filesDir.listFiles()?.forEach { file ->
+                if (file.name != "datastore") {
+                    file.deleteRecursively()
+                }
+            }
+            context.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
+        } catch (_: Exception) {
         }
     }
 

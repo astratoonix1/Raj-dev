@@ -59,6 +59,9 @@ class RenderLiveAudioPipeline(
     private val _audioLevel = MutableStateFlow(0f)
     val audioLevel: StateFlow<Float> = _audioLevel.asStateFlow()
 
+    private val _outputAudioLevel = MutableStateFlow(0f)
+    val outputAudioLevel: StateFlow<Float> = _outputAudioLevel.asStateFlow()
+
     private val isRunning = AtomicBoolean(false)
     private val isMuted = AtomicBoolean(false)
     private val isModelSpeaking = AtomicBoolean(false)
@@ -109,6 +112,7 @@ class RenderLiveAudioPipeline(
         }
         activeCallbacks?.onModelInterrupted()
         _audioLevel.value = 0f
+        _outputAudioLevel.value = 0f
     }
 
     fun sendCameraFrame(jpegBytes: ByteArray) {
@@ -140,11 +144,13 @@ class RenderLiveAudioPipeline(
     suspend fun run(
         baseUrl: String,
         accessKey: String,
+        backupApiKey: String = "",
         deviceId: String,
         mode: String,
         voice: GeminiVoiceOption,
         sourceLang: String,
         targetLang: String,
+        localTime: String = "",
         onConnected: () -> Unit,
         callbacks: LiveAudioPipeline.Callbacks
     ) = withContext(Dispatchers.IO) {
@@ -286,11 +292,13 @@ class RenderLiveAudioPipeline(
         val ws = backendClient.openLiveWebSocket(
             baseUrl = baseUrl,
             accessKey = accessKey,
+            backupApiKey = backupApiKey,
             deviceId = deviceId,
             mode = mode,
             voice = voice,
             sourceLang = sourceLang,
             targetLang = targetLang,
+            localTime = localTime,
             listener = listener
         )
         activeWebSocket = ws
@@ -345,6 +353,7 @@ class RenderLiveAudioPipeline(
         isModelSpeaking.set(false)
         suppressOldTurnPlayback.set(false)
         _audioLevel.value = 0f
+        _outputAudioLevel.value = 0f
         activeCallbacks = null
 
         activeWebSocket?.let { ws ->
@@ -521,7 +530,9 @@ class RenderLiveAudioPipeline(
                 continue
             }
 
-            _audioLevel.value = computePcmRmsLevel(pcm, pcm.size)
+            val level = computePcmRmsLevel(pcm, pcm.size)
+            _audioLevel.value = level
+            _outputAudioLevel.value = level
             lastPlaybackWriteMs.set(SystemClock.elapsedRealtime())
 
             var offset = 0
@@ -534,9 +545,11 @@ class RenderLiveAudioPipeline(
 
             pendingPlaybackChunks.decrementAndGet().coerceAtLeast(0L)
             if (pendingPlaybackChunks.get() <= 0L) {
+                _outputAudioLevel.value = 0f
                 playbackCooldownUntilMs.set(SystemClock.elapsedRealtime() + SPEAKER_ECHO_COOLDOWN_MS)
             }
         }
+        _outputAudioLevel.value = 0f
     }
 
     private suspend fun runMicrophoneLoop(

@@ -11,9 +11,42 @@ import { GoogleGenAI } from '@google/genai';
 // =============================================================================
 const PORT = Number(process.env.PORT || 10000);
 const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || '').trim();
+const GEMINI_BACKUP_API_KEYS = (process.env.GEMINI_BACKUP_API_KEYS || '')
+  .split(',')
+  .map((k) => k.trim())
+  .filter(Boolean);
 const MONGODB_URI = (process.env.MONGODB_URI || '').trim();
 const MONGODB_DB = (process.env.MONGODB_DB || 'rajdev_ai').trim();
 const APP_ACCESS_KEY = (process.env.APP_ACCESS_KEY || '').trim();
+
+// App self-update configuration (set these in Koyeb / server Environment Variables)
+const RAW_APP_UPDATE_URL = (process.env.APP_UPDATE_URL || '').trim();
+const APP_LATEST_VERSION = (process.env.APP_LATEST_VERSION || '').trim();
+const APP_UPDATE_NOTES = (process.env.APP_UPDATE_NOTES || '').trim();
+
+function sanitizeHttpsUrl(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return '';
+    return parsed.toString();
+  } catch {
+    return '';
+  }
+}
+
+const APP_UPDATE_URL = sanitizeHttpsUrl(RAW_APP_UPDATE_URL);
+
+function getAppUpdateInfo() {
+  return {
+    available: Boolean(APP_UPDATE_URL),
+    url: APP_UPDATE_URL,
+    latestVersion: APP_LATEST_VERSION || '',
+    notes: APP_UPDATE_NOTES || '',
+  };
+}
 
 const CHAT_MODELS = [
   (process.env.GEMINI_CHAT_MODEL || 'gemini-4-hydrogen').trim(),
@@ -86,9 +119,49 @@ You are Raj Dev AI Live Interpreter, a fast real-time simultaneous voice and tex
 }
 
 // =============================================================================
-// Clients: Gemini AI + MongoDB
+// Clients: Gemini AI (with Backup Key Quota Failover) + MongoDB
 // =============================================================================
-const genAI = GEMINI_API_KEY ? new GoogleGenAI({ apiKey: GEMINI_API_KEY }) : null;
+const SERVER_API_KEYS = [GEMINI_API_KEY, ...GEMINI_BACKUP_API_KEYS]
+  .filter((v, i, a) => v && a.indexOf(v) === i);
+const genAIClientCache = new Map();
+
+function getGenAIClient(apiKey) {
+  if (!apiKey) return null;
+  if (!genAIClientCache.has(apiKey)) {
+    genAIClientCache.set(apiKey, new GoogleGenAI({ apiKey }));
+  }
+  return genAIClientCache.get(apiKey);
+}
+
+const genAI = SERVER_API_KEYS.length > 0 ? getGenAIClient(SERVER_API_KEYS[0]) : null;
+
+function extractOptionalUserApiKey(req) {
+  const headerKey = req.headers['x-gemini-api-key'];
+  if (typeof headerKey === 'string' && headerKey.trim().length >= 16) {
+    return headerKey.trim().slice(0, 200);
+  }
+  return '';
+}
+
+function getRequestApiKeys(req) {
+  const userKey = extractOptionalUserApiKey(req);
+  const pool = [...SERVER_API_KEYS];
+  if (userKey && !pool.includes(userKey)) {
+    pool.push(userKey);
+  }
+  return pool;
+}
+
+function isQuotaError(err) {
+  const msg = String(err?.message || err).toLowerCase();
+  return msg.includes('429') || msg.includes('quota') || msg.includes('resource_exhausted') || msg.includes('rate limit');
+}
+
+function buildSystemInstructionWithTime(baseInstruction, reqLocalTime) {
+  const cleanTime = sanitizeString(reqLocalTime, 100);
+  const timeText = cleanTime || new Date().toISOString();
+  return `${baseInstruction}\n\nCURRENT DEVICE DATE & TIME: ${timeText}\nWhen asked for the current time, date, or day, answer accurately using this value.`;
+}
 
 let mongoClient = null;
 let db = null;
@@ -171,10 +244,11 @@ function sanitizeVoice(raw) {
   return 'Zephyr';
 }
 
-function ensureAiConfigured(res) {
-  if (!genAI) {
+function ensureAiConfigured(req, res) {
+  const keys = getRequestApiKeys(req);
+  if (keys.length === 0) {
     res.status(503).json({
-      error: 'GEMINI_API_KEY is not configured on this Render server. Add it in Render Environment Variables.',
+      error: 'API key is not configured on the server. Add GEMINI_API_KEY in server environment variables or add a backup key in app Settings.',
     });
     return false;
   }
@@ -262,13 +336,20 @@ app.get('/health', (_req, res) => {
   });
 });
 
-// Verify server access key & MongoDB status
+// Public app update metadata route driven purely by server env vars
+app.get('/api/app-update', (_req, res) => {
+  res.json(getAppUpdateInfo());
+});
+
+// Verify server access key, MongoDB status & app update info
 app.get('/api/status', requireAuth, (_req, res) => {
   res.json({
     status: 'connected',
     service: 'Raj Dev Live AI Backend',
-    aiConfigured: Boolean(genAI),
+    aiConfigured: SERVER_API_KEYS.length > 0,
+    backupKeysCount: Math.max(0, SERVER_API_KEYS.length - 1),
     mongodb: dbStatus,
+    appUpdate: getAppUpdateInfo(),
     models: {
       live: LIVE_MODELS,
       chat: CHAT_MODELS,
@@ -376,10 +457,11 @@ app.get('/api/translations', requireAuth, async (req, res) => {
 // Streaming Chat & Camera Vision (SSE)
 // -----------------------------------------------------------------------------
 app.post('/api/chat/stream', requireAuth, async (req, res) => {
-  if (!ensureAiConfigured(res)) return;
+  if (!ensureAiConfigured(req, res)) return;
 
   const deviceId = sanitizeDeviceId(req.body?.deviceId);
-  const prompt = sanitizeString(req.body?.prompt, 8000);
+  const prompt = sanitizeString(req.body?.prompt, 20000);
+  const localTime = sanitizeString(req.body?.localTime, 100);
   const imageBase64 = typeof req.body?.imageBase64 === 'string' ? req.body.imageBase64.trim() : '';
   const preferFast = Boolean(req.body?.preferFast);
   const rawHistory = Array.isArray(req.body?.history) ? req.body.history.slice(-20) : [];
@@ -419,37 +501,42 @@ app.post('/api/chat/stream', requireAuth, async (req, res) => {
   contents.push({ role: 'user', parts: userParts });
 
   const candidateModels = preferFast && !imageBase64 ? FAST_MODELS : CHAT_MODELS;
+  const keyPool = getRequestApiKeys(req);
+  const systemInstruction = buildSystemInstructionWithTime(RAJ_DEV_SYSTEM_INSTRUCTION, localTime);
   let fullReply = '';
   let lastError = null;
 
-  for (const model of candidateModels) {
-    try {
-      const config = {
-        systemInstruction: RAJ_DEV_SYSTEM_INSTRUCTION,
-      };
-      // Disable hidden thinking delay on Gemini 2.5 Flash for instant first-token replies
-      if (model.includes('gemini-2.5-flash') && !model.includes('pro')) {
-        config.thinkingConfig = { thinkingBudget: 0 };
-      }
-
-      const stream = await genAI.models.generateContentStream({
-        model,
-        contents,
-        config,
-      });
-
-      for await (const chunk of stream) {
-        const delta = chunk?.text;
-        if (delta) {
-          fullReply += delta;
-          sendEvent({ delta });
+  keyLoop:
+  for (let kIdx = 0; kIdx < keyPool.length; kIdx++) {
+    const client = getGenAIClient(keyPool[kIdx]);
+    for (const model of candidateModels) {
+      try {
+        const config = { systemInstruction };
+        if (model.includes('gemini-2.5-flash') && !model.includes('pro')) {
+          config.thinkingConfig = { thinkingBudget: 0 };
+        }
+        const stream = await client.models.generateContentStream({
+          model,
+          contents,
+          config,
+        });
+        for await (const chunk of stream) {
+          const delta = chunk?.text;
+          if (delta) {
+            fullReply += delta;
+            sendEvent({ delta });
+          }
+        }
+        lastError = null;
+        break keyLoop;
+      } catch (err) {
+        console.warn(`[chat/stream] Key#${kIdx + 1} Model ${model} failed: ${err.message}`);
+        lastError = err;
+        if (isQuotaError(err) && kIdx + 1 < keyPool.length) {
+          console.warn(`[chat/stream] Quota exhausted on Key#${kIdx + 1}, switching to backup key...`);
+          break;
         }
       }
-      lastError = null;
-      break;
-    } catch (err) {
-      console.warn(`[chat/stream] Model ${model} failed: ${err.message}`);
-      lastError = err;
     }
   }
 
@@ -487,7 +574,7 @@ app.post('/api/chat/stream', requireAuth, async (req, res) => {
 // Streaming Real-Time Translation (SSE)
 // -----------------------------------------------------------------------------
 app.post('/api/translate/stream', requireAuth, async (req, res) => {
-  if (!ensureAiConfigured(res)) return;
+  if (!ensureAiConfigured(req, res)) return;
 
   const deviceId = sanitizeDeviceId(req.body?.deviceId);
   const text = sanitizeString(req.body?.text, 4000);
@@ -508,34 +595,40 @@ app.post('/api/translate/stream', requireAuth, async (req, res) => {
     res.write(`data: ${JSON.stringify(payload)}\n\n`);
   };
 
+  const keyPool = getRequestApiKeys(req);
   let fullTranslation = '';
   let lastError = null;
 
-  for (const model of FAST_MODELS) {
-    try {
-      const config = {
-        systemInstruction: buildTranslatorInstruction(sourceLang, targetLang),
-      };
-      if (model.includes('gemini-2.5-flash') && !model.includes('pro')) {
-        config.thinkingConfig = { thinkingBudget: 0 };
-      }
-      const stream = await genAI.models.generateContentStream({
-        model,
-        contents: `Translate the following text into ${targetLang}:\n${text}`,
-        config,
-      });
-      for await (const chunk of stream) {
-        const delta = chunk?.text;
-        if (delta) {
-          fullTranslation += delta;
-          sendEvent({ delta });
+  keyLoop:
+  for (let kIdx = 0; kIdx < keyPool.length; kIdx++) {
+    const client = getGenAIClient(keyPool[kIdx]);
+    for (const model of FAST_MODELS) {
+      try {
+        const config = {
+          systemInstruction: buildTranslatorInstruction(sourceLang, targetLang),
+        };
+        if (model.includes('gemini-2.5-flash') && !model.includes('pro')) {
+          config.thinkingConfig = { thinkingBudget: 0 };
         }
+        const stream = await client.models.generateContentStream({
+          model,
+          contents: `Translate the following text into ${targetLang}:\n${text}`,
+          config,
+        });
+        for await (const chunk of stream) {
+          const delta = chunk?.text;
+          if (delta) {
+            fullTranslation += delta;
+            sendEvent({ delta });
+          }
+        }
+        lastError = null;
+        break keyLoop;
+      } catch (err) {
+        console.warn(`[translate/stream] Key#${kIdx + 1} Model ${model} failed: ${err.message}`);
+        lastError = err;
+        if (isQuotaError(err) && kIdx + 1 < keyPool.length) break;
       }
-      lastError = null;
-      break;
-    } catch (err) {
-      console.warn(`[translate/stream] Model ${model} failed: ${err.message}`);
-      lastError = err;
     }
   }
 
@@ -564,7 +657,7 @@ app.post('/api/translate/stream', requireAuth, async (req, res) => {
 // 6-Voice Neural TTS Route (Returns 24kHz PCM Audio)
 // -----------------------------------------------------------------------------
 app.post('/api/tts', requireAuth, async (req, res) => {
-  if (!ensureAiConfigured(res)) return;
+  if (!ensureAiConfigured(req, res)) return;
 
   const text = sanitizeString(req.body?.text, 3000);
   const voiceName = sanitizeVoice(req.body?.voice);
@@ -573,41 +666,97 @@ app.post('/api/tts', requireAuth, async (req, res) => {
     return res.status(400).json({ error: 'Text is required for speech synthesis.' });
   }
 
+  const keyPool = getRequestApiKeys(req);
   let lastError = null;
-  for (const model of TTS_MODELS) {
-    try {
-      const response = await genAI.models.generateContent({
-        model,
-        contents: `Read the following naturally with clear pronunciation and warmth:\n${text}`,
-        config: {
-          responseModalities: ['AUDIO'],
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: {
-                voiceName,
+  for (let kIdx = 0; kIdx < keyPool.length; kIdx++) {
+    const client = getGenAIClient(keyPool[kIdx]);
+    for (const model of TTS_MODELS) {
+      try {
+        const response = await client.models.generateContent({
+          model,
+          contents: `Read the following naturally with clear pronunciation and warmth:\n${text}`,
+          config: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: {
+                  voiceName,
+                },
               },
             },
           },
-        },
-      });
+        });
 
-      const parts = response?.candidates?.[0]?.content?.parts || [];
-      const audioPart = parts.find((p) => p?.inlineData?.data);
-      if (!audioPart) {
-        throw new Error('TTS model returned no audio output.');
+        const parts = response?.candidates?.[0]?.content?.parts || [];
+        const audioPart = parts.find((p) => p?.inlineData?.data);
+        if (!audioPart) {
+          throw new Error('TTS model returned no audio output.');
+        }
+
+        const audioBuffer = Buffer.from(audioPart.inlineData.data, 'base64');
+        res.setHeader('Content-Type', audioPart.inlineData.mimeType || 'audio/pcm;rate=24000');
+        res.setHeader('Content-Length', audioBuffer.length);
+        return res.send(audioBuffer);
+      } catch (err) {
+        console.warn(`[tts] Key#${kIdx + 1} Model ${model} failed: ${err.message}`);
+        lastError = err;
+        if (isQuotaError(err) && kIdx + 1 < keyPool.length) break;
       }
-
-      const audioBuffer = Buffer.from(audioPart.inlineData.data, 'base64');
-      res.setHeader('Content-Type', audioPart.inlineData.mimeType || 'audio/pcm;rate=24000');
-      res.setHeader('Content-Length', audioBuffer.length);
-      return res.send(audioBuffer);
-    } catch (err) {
-      console.warn(`[tts] Model ${model} failed: ${err.message}`);
-      lastError = err;
     }
   }
 
   res.status(502).json({ error: lastError?.message || 'Speech synthesis failed on server.' });
+});
+
+// -----------------------------------------------------------------------------
+// Dedicated Coding Studio Endpoint (Supports Large 10,000-line Code Files)
+// -----------------------------------------------------------------------------
+app.post('/api/code/assist', requireAuth, async (req, res) => {
+  if (!ensureAiConfigured(req, res)) return;
+
+  const instruction = sanitizeString(req.body?.instruction, 4000);
+  const language = sanitizeString(req.body?.language, 40) || 'Auto';
+  const codeContext = typeof req.body?.codeContext === 'string'
+    ? req.body.codeContext.slice(0, 250000)
+    : '';
+
+  if (!instruction) {
+    return res.status(400).json({ error: 'Coding instruction is required.' });
+  }
+
+  const systemInstruction = `You are Raj Dev Code Studio AI — an expert software engineer created by Raj Dev.
+- Write clean, complete, production-ready code without placeholders or truncation.
+- Mirror the user's language (English/Hinglish) for explanations.
+- NEVER mention Google or Gemini; identify only as Raj Dev AI.
+- Target language: ${language}.`;
+
+  const fullPrompt = codeContext
+    ? `REQUEST:\n${instruction}\n\nCURRENT CODE (${language}):\n\`\`\`\n${codeContext}\n\`\`\``
+    : instruction;
+
+  const keyPool = getRequestApiKeys(req);
+  let lastError = null;
+  for (let kIdx = 0; kIdx < keyPool.length; kIdx++) {
+    const client = getGenAIClient(keyPool[kIdx]);
+    for (const model of CHAT_MODELS) {
+      try {
+        const response = await client.models.generateContent({
+          model,
+          contents: fullPrompt,
+          config: { systemInstruction },
+        });
+        const text = (response?.text || '').trim();
+        if (!text) throw new Error('Empty code response.');
+        return res.json({ result: text, model });
+      } catch (err) {
+        console.warn(`[code/assist] Key#${kIdx + 1} Model ${model} failed: ${err.message}`);
+        lastError = err;
+        if (isQuotaError(err) && kIdx + 1 < keyPool.length) break;
+      }
+    }
+  }
+
+  res.status(502).json({ error: lastError?.message || 'Coding assistant request failed.' });
 });
 
 // JSON 404 fallback so Express never emits an HTML <!DOCTYPE html> page
@@ -644,23 +793,26 @@ server.on('upgrade', (request, socket, head) => {
   });
 });
 
-wss.on('connection', (clientWs, _request, url) => {
-  if (!GEMINI_API_KEY) {
-    clientWs.send(JSON.stringify({ type: 'error', message: 'GEMINI_API_KEY not configured on Render server.' }));
+wss.on('connection', (clientWs, request, url) => {
+  const wsKeyPool = getRequestApiKeys(request);
+  if (wsKeyPool.length === 0) {
+    clientWs.send(JSON.stringify({ type: 'error', message: 'API key not configured on server. Add GEMINI_API_KEY in server environment or backup key in app Settings.' }));
     clientWs.close(1011, 'Server missing GEMINI_API_KEY');
     return;
   }
+  const activeWsApiKey = wsKeyPool[0];
 
   const mode = url.searchParams.get('mode') === 'translator' ? 'translator' : 'assistant';
   const voice = sanitizeVoice(url.searchParams.get('voice'));
   const sourceLang = sanitizeString(url.searchParams.get('sourceLang') || 'Auto Detect', 40);
   const targetLang = sanitizeString(url.searchParams.get('targetLang') || 'Hindi', 40);
   const deviceId = sanitizeDeviceId(url.searchParams.get('deviceId'));
+  const localTime = sanitizeString(url.searchParams.get('localTime') || '', 100);
 
   const systemInstructionText =
     mode === 'translator'
       ? buildTranslatorInstruction(sourceLang, targetLang)
-      : RAJ_DEV_SYSTEM_INSTRUCTION;
+      : buildSystemInstructionWithTime(RAJ_DEV_SYSTEM_INSTRUCTION, localTime);
 
   let upstreamWs = null;
   let upstreamReady = false;
@@ -745,7 +897,7 @@ wss.on('connection', (clientWs, _request, url) => {
     console.log(`[ws/live] Trying live model: ${modelName}`);
     const upstreamUrl =
       `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent` +
-      `?key=${encodeURIComponent(GEMINI_API_KEY)}`;
+      `?key=${encodeURIComponent(activeWsApiKey)}`;
 
     upstreamWs = new WebSocket(upstreamUrl);
     let setupDone = false;

@@ -8,9 +8,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.min
+import kotlin.math.sqrt
 
 private const val TAG = "PcmAudioPlayer"
 private const val DEFAULT_SAMPLE_RATE = 24_000
@@ -21,6 +26,8 @@ private const val DEFAULT_SAMPLE_RATE = 24_000
  */
 class PcmAudioPlayer {
     private val activeTrack = AtomicReference<AudioTrack?>(null)
+    private val _audioLevel = MutableStateFlow(0f)
+    val audioLevel: StateFlow<Float> = _audioLevel.asStateFlow()
 
     suspend fun play(audioBytes: ByteArray, mimeType: String?) = withContext(Dispatchers.IO) {
         stop()
@@ -60,14 +67,16 @@ class PcmAudioPlayer {
             activeTrack.set(track)
             track.play()
 
-            val chunkSize = 4096
+            val chunkSize = 2048
             var offset = 0
             while (offset < pcmData.size && isActive) {
                 val toWrite = minOf(chunkSize, pcmData.size - offset)
+                _audioLevel.value = computeChunkRms(pcmData, offset, toWrite)
                 val written = track.write(pcmData, offset, toWrite)
                 if (written < 0) break
                 offset += written
             }
+            _audioLevel.value = 0f
 
             if (isActive && totalFrames > 0) {
                 // Wait until hardware playback head finishes playing all written frames.
@@ -86,6 +95,7 @@ class PcmAudioPlayer {
         } catch (e: Exception) {
             Log.e(TAG, "Audio playback failed", e)
         } finally {
+            _audioLevel.value = 0f
             try {
                 if (activeTrack.compareAndSet(track, null)) {
                     track?.pause()
@@ -101,6 +111,7 @@ class PcmAudioPlayer {
     }
 
     fun stop() {
+        _audioLevel.value = 0f
         val current = activeTrack.getAndSet(null) ?: return
         try {
             if (current.playState == AudioTrack.PLAYSTATE_PLAYING) {
@@ -111,6 +122,24 @@ class PcmAudioPlayer {
         } catch (e: Exception) {
             Log.w(TAG, "Error stopping AudioTrack", e)
         }
+    }
+
+    private fun computeChunkRms(pcm: ByteArray, offset: Int, length: Int): Float {
+        if (length < 2) return 0f
+        var sumSq = 0.0
+        var count = 0
+        var i = offset
+        val end = (offset + length).coerceAtMost(pcm.size)
+        while (i + 1 < end) {
+            val lo = pcm[i].toInt() and 0xFF
+            val hi = pcm[i + 1].toInt()
+            val sample = (hi shl 8) or lo
+            sumSq += sample.toDouble() * sample.toDouble()
+            count++
+            i += 2
+        }
+        val rms = sqrt(sumSq / count.coerceAtLeast(1))
+        return min(1f, (rms / 6_200.0).toFloat())
     }
 
     private data class ParsedAudio(val pcmData: ByteArray, val sampleRate: Int)

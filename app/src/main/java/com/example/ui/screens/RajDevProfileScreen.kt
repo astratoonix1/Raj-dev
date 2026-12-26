@@ -8,6 +8,7 @@ import android.net.Uri
 import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -38,10 +39,13 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Wifi
@@ -79,11 +83,14 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import android.widget.Toast
 import com.example.R
+import com.example.ai.AppUpdateInfo
 import com.example.data.GeminiVoiceOption
 import com.example.data.RajDevProfile
 import com.example.ui.components.VoiceOptionRow
 import com.example.ui.components.VoiceSectionHeader
+import com.example.util.DeviceActionHelper
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -98,11 +105,15 @@ fun RajDevProfileScreen(
     backendStatusMessage: String?,
     backendStatusOk: Boolean,
     isSyncingMongoHistory: Boolean,
+    appUpdate: AppUpdateInfo = AppUpdateInfo(),
+    isCheckingUpdate: Boolean = false,
+    updateNotice: String? = null,
     onSelectVoice: (GeminiVoiceOption) -> Unit,
     onPreviewVoice: (GeminiVoiceOption) -> Unit,
     onAutoSpeakChange: (Boolean) -> Unit,
     onSaveAndTestBackend: (Boolean, String, String) -> Unit,
     onSyncMongoHistory: () -> Unit,
+    onCheckUpdate: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -110,6 +121,7 @@ fun RajDevProfileScreen(
     var serverUrlInput by remember { mutableStateOf(backendUrl) }
     var serverKeyInput by remember { mutableStateOf(backendAccessKey) }
     var showAccessKey by remember { mutableStateOf(false) }
+    var showAdvancedConnection by remember { mutableStateOf(false) }
 
     LaunchedEffect(backendUrl) {
         if (backendUrl.isNotBlank()) {
@@ -286,7 +298,95 @@ fun RajDevProfileScreen(
             }
         }
 
-        // Cloud Server (Render) & MongoDB Persistent Hosting Card
+        // App Update Card (Strictly driven by backend APP_UPDATE_URL env var)
+        item {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.86f),
+                border = BorderStroke(
+                    width = if (appUpdate.available) 1.5.dp else 1.dp,
+                    color = if (appUpdate.available) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.outline
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.SystemUpdate,
+                            contentDescription = null,
+                            tint = if (appUpdate.available) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (appUpdate.available) {
+                                    "Update Available${if (appUpdate.latestVersion.isNotBlank()) " (v${appUpdate.latestVersion})" else ""}"
+                                } else {
+                                    stringResource(R.string.settings_app_update_title)
+                                },
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = updateNotice
+                                    ?: appUpdate.notes.ifBlank { stringResource(R.string.settings_app_update_subtitle) },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (appUpdate.available) {
+                            Button(
+                                onClick = {
+                                    val opened = DeviceActionHelper.openSafeHttpsUrl(context, appUpdate.url)
+                                    if (!opened) {
+                                        Toast.makeText(context, "Update link is invalid or unavailable.", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.tertiary,
+                                    contentColor = MaterialTheme.colorScheme.onTertiary
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("profile_download_update_button")
+                            ) {
+                                Text(stringResource(R.string.action_download_update), style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                        FilledTonalButton(
+                            onClick = onCheckUpdate,
+                            enabled = !isCheckingUpdate,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("profile_check_update_button")
+                        ) {
+                            if (isCheckingUpdate) {
+                                CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                            }
+                            Text(stringResource(R.string.action_check_update), style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Cloud Service Status Card (Raw server URL hidden by default)
         item {
             Text(
                 text = stringResource(R.string.profile_server_header),
@@ -327,9 +427,9 @@ fun RajDevProfileScreen(
                             )
                             Text(
                                 text = if (useCustomBackend) {
-                                    "Active · 24/7 Live via Koyeb + MongoDB"
+                                    stringResource(R.string.settings_cloud_connected)
                                 } else {
-                                    "Connect your Koyeb URL to run 24/7 without App Check errors"
+                                    stringResource(R.string.settings_cloud_default)
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (useCustomBackend) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant
@@ -338,60 +438,11 @@ fun RajDevProfileScreen(
                         Switch(
                             checked = useCustomBackend,
                             onCheckedChange = { checked ->
-                                if (!checked) {
-                                    onSaveAndTestBackend(false, serverUrlInput, serverKeyInput)
-                                } else {
-                                    onSaveAndTestBackend(true, serverUrlInput, serverKeyInput)
-                                }
+                                onSaveAndTestBackend(checked, serverUrlInput, serverKeyInput)
                             },
                             modifier = Modifier.testTag("custom_backend_switch")
                         )
                     }
-
-                    OutlinedTextField(
-                        value = serverUrlInput,
-                        onValueChange = { serverUrlInput = it },
-                        label = { Text(stringResource(R.string.server_url_label)) },
-                        placeholder = { Text("https://solar-sari-dminemraj-b234628b.cloud.mistral.run") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = MaterialTheme.colorScheme.primary,
-                            unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-                            focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("render_server_url_input")
-                    )
-
-                    OutlinedTextField(
-                        value = serverKeyInput,
-                        onValueChange = { serverKeyInput = it },
-                        label = { Text(stringResource(R.string.server_key_label)) },
-                        placeholder = { Text("APP_ACCESS_KEY (optional)") },
-                        singleLine = true,
-                        visualTransformation = if (showAccessKey) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(onClick = { showAccessKey = !showAccessKey }) {
-                                Icon(
-                                    imageVector = if (showAccessKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                    contentDescription = if (showAccessKey) "Hide access key" else "Show access key"
-                                )
-                            }
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = MaterialTheme.colorScheme.primary,
-                            unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-                            focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("render_server_key_input")
-                    )
 
                     if (!backendStatusMessage.isNullOrBlank()) {
                         Surface(
@@ -420,43 +471,18 @@ fun RajDevProfileScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Button(
-                            onClick = { onSaveAndTestBackend(true, serverUrlInput, serverKeyInput) },
-                            enabled = !isTestingBackend && serverUrlInput.isNotBlank(),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("test_save_backend_button")
-                        ) {
-                            if (isTestingBackend) {
-                                CircularProgressIndicator(
-                                    strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                            }
-                            Text(
-                                text = stringResource(R.string.server_test_save_action),
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-
                         if (useCustomBackend) {
                             FilledTonalButton(
                                 onClick = onSyncMongoHistory,
                                 enabled = !isSyncingMongoHistory,
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.filledTonalButtonColors(
                                     containerColor = MaterialTheme.colorScheme.surfaceVariant,
                                     contentColor = MaterialTheme.colorScheme.primary
                                 ),
-                                modifier = Modifier.testTag("sync_mongo_history_button")
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("sync_mongo_history_button")
                             ) {
                                 if (isSyncingMongoHistory) {
                                     CircularProgressIndicator(
@@ -467,10 +493,103 @@ fun RajDevProfileScreen(
                                 } else {
                                     Icon(
                                         imageVector = Icons.Filled.Sync,
-                                        contentDescription = stringResource(R.string.server_sync_mongo_action),
+                                        contentDescription = null,
                                         modifier = Modifier.size(18.dp)
                                     )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(stringResource(R.string.server_sync_mongo_action))
                                 }
+                            }
+                        }
+
+                        FilledTonalButton(
+                            onClick = { showAdvancedConnection = !showAdvancedConnection },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.testTag("toggle_advanced_connection_button")
+                        ) {
+                            Text(if (showAdvancedConnection) "Hide" else "Advanced")
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Icon(
+                                imageVector = if (showAdvancedConnection) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(visible = showAdvancedConnection) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedTextField(
+                                value = serverUrlInput,
+                                onValueChange = { serverUrlInput = it },
+                                label = { Text(stringResource(R.string.server_url_label)) },
+                                placeholder = { Text("https://your-cloud-service") },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("render_server_url_input")
+                            )
+
+                            OutlinedTextField(
+                                value = serverKeyInput,
+                                onValueChange = { serverKeyInput = it },
+                                label = { Text(stringResource(R.string.server_key_label)) },
+                                placeholder = { Text("Access Key (optional)") },
+                                singleLine = true,
+                                visualTransformation = if (showAccessKey) VisualTransformation.None else PasswordVisualTransformation(),
+                                trailingIcon = {
+                                    IconButton(onClick = { showAccessKey = !showAccessKey }) {
+                                        Icon(
+                                            imageVector = if (showAccessKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                            contentDescription = if (showAccessKey) "Hide access key" else "Show access key"
+                                        )
+                                    }
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("render_server_key_input")
+                            )
+
+                            Button(
+                                onClick = { onSaveAndTestBackend(true, serverUrlInput, serverKeyInput) },
+                                enabled = !isTestingBackend && serverUrlInput.isNotBlank(),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("test_save_backend_button")
+                            ) {
+                                if (isTestingBackend) {
+                                    CircularProgressIndicator(
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                }
+                                Text(
+                                    text = stringResource(R.string.server_test_save_action),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
                     }

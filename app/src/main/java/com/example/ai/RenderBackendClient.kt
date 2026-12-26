@@ -25,11 +25,19 @@ import java.util.concurrent.TimeUnit
 private const val TAG = "RenderBackendClient"
 private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
+data class AppUpdateInfo(
+    val available: Boolean = false,
+    val url: String = "",
+    val latestVersion: String = "",
+    val notes: String = ""
+)
+
 data class BackendHealthResult(
     val ok: Boolean,
     val aiConfigured: Boolean,
     val mongoStatus: String,
-    val message: String
+    val message: String,
+    val appUpdate: AppUpdateInfo = AppUpdateInfo()
 )
 
 data class PersistedChatMessage(
@@ -69,11 +77,26 @@ class RenderBackendClient {
         .pingInterval(15, TimeUnit.SECONDS)
         .build()
 
-    private fun Request.Builder.withAuth(accessKey: String): Request.Builder {
+    private fun Request.Builder.withAuth(accessKey: String, backupApiKey: String = ""): Request.Builder {
         if (accessKey.isNotBlank()) {
             header("Authorization", "Bearer ${accessKey.trim()}")
         }
+        if (backupApiKey.isNotBlank()) {
+            header("x-gemini-api-key", backupApiKey.trim())
+        }
         return this
+    }
+
+    private fun parseAppUpdate(obj: JSONObject?): AppUpdateInfo {
+        if (obj == null) return AppUpdateInfo()
+        val url = obj.optString("url").trim()
+        val safeUrl = if (url.startsWith("https://", ignoreCase = true)) url else ""
+        return AppUpdateInfo(
+            available = obj.optBoolean("available", false) && safeUrl.isNotBlank(),
+            url = safeUrl,
+            latestVersion = obj.optString("latestVersion").trim(),
+            notes = obj.optString("notes").trim()
+        )
     }
 
     private fun looksLikeHtml(raw: String?): Boolean {
@@ -112,6 +135,23 @@ class RenderBackendClient {
         }
     }
 
+    suspend fun fetchAppUpdate(rawUrl: String): AppUpdateInfo = withContext(Dispatchers.IO) {
+        val baseUrl = VoicePreferencesRepository.normalizeBaseUrl(rawUrl)
+        if (baseUrl.isBlank()) return@withContext AppUpdateInfo()
+        return@withContext try {
+            val req = Request.Builder().url("$baseUrl/api/app-update").get().build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use AppUpdateInfo()
+                val body = resp.body?.string().orEmpty()
+                if (!body.trimStart().startsWith("{")) return@use AppUpdateInfo()
+                parseAppUpdate(JSONObject(body))
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "App update check skipped: ${e.message}")
+            AppUpdateInfo()
+        }
+    }
+
     suspend fun testConnection(rawUrl: String, accessKey: String): BackendHealthResult =
         withContext(Dispatchers.IO) {
             val baseUrl = VoicePreferencesRepository.normalizeBaseUrl(rawUrl)
@@ -120,7 +160,7 @@ class RenderBackendClient {
                     ok = false,
                     aiConfigured = false,
                     mongoStatus = "not_configured",
-                    message = "Please enter your Koyeb Server URL."
+                    message = "Cloud service is not configured."
                 )
             }
             var lastError: Exception? = null
@@ -140,7 +180,7 @@ class RenderBackendClient {
                                 delay(900L)
                                 return@use
                             }
-                            val err = parseErrorBody(bodyStr, response.code, "Server returned HTTP ${response.code}")
+                            val err = parseErrorBody(bodyStr, response.code, "Cloud service returned HTTP ${response.code}")
                             return@withContext BackendHealthResult(
                                 ok = false,
                                 aiConfigured = false,
@@ -153,23 +193,24 @@ class RenderBackendClient {
                                 ok = false,
                                 aiConfigured = false,
                                 mongoStatus = "error",
-                                message = "This server URL returned an HTML webpage instead of the Raj Dev API. Deploy the backend/ folder (Start Command: npm start)."
+                                message = "Cloud endpoint returned an unexpected response. Please verify server deployment."
                             )
                         }
                         val json = JSONObject(bodyStr)
                         val aiReady = json.optBoolean("aiConfigured", false)
                         val mongo = json.optString("mongodb", "not_configured")
+                        val updateInfo = parseAppUpdate(json.optJSONObject("appUpdate"))
                         val statusMsg = buildString {
-                            append("Connected to Cloud Server")
-                            append(" · MongoDB: ")
-                            append(if (mongo == "connected") "Connected" else mongo)
-                            if (!aiReady) append(" (Add GEMINI_API_KEY in server env)")
+                            append("Connected · Cloud Active")
+                            if (mongo == "connected") append(" · Sync Ready")
+                            if (!aiReady) append(" · Add Backup API Key")
                         }
                         return@withContext BackendHealthResult(
                             ok = true,
                             aiConfigured = aiReady,
                             mongoStatus = mongo,
-                            message = statusMsg
+                            message = statusMsg,
+                            appUpdate = updateInfo
                         )
                     }
                 } catch (e: Exception) {
@@ -182,7 +223,7 @@ class RenderBackendClient {
                 ok = false,
                 aiConfigured = false,
                 mongoStatus = "error",
-                message = lastError?.localizedMessage ?: "Could not reach Cloud server."
+                message = lastError?.localizedMessage ?: "Could not reach Cloud service."
             )
         }
 
@@ -291,9 +332,11 @@ class RenderBackendClient {
     suspend fun streamChat(
         baseUrl: String,
         accessKey: String,
+        backupApiKey: String = "",
         deviceId: String,
         history: List<SimpleHistoryTurn>,
         prompt: String,
+        localTime: String = "",
         image: Bitmap? = null,
         preferFast: Boolean = false,
         onChunk: (accumulated: String) -> Unit
@@ -314,6 +357,10 @@ class RenderBackendClient {
             .put("preferFast", preferFast)
             .put("history", historyJson)
 
+        if (localTime.isNotBlank()) {
+            payload.put("localTime", localTime)
+        }
+
         if (image != null) {
             val stream = ByteArrayOutputStream()
             image.compress(Bitmap.CompressFormat.JPEG, 78, stream)
@@ -323,7 +370,7 @@ class RenderBackendClient {
 
         val request = Request.Builder()
             .url("$cleanBase/api/chat/stream")
-            .withAuth(accessKey)
+            .withAuth(accessKey, backupApiKey)
             .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
             .build()
 
@@ -333,6 +380,7 @@ class RenderBackendClient {
     suspend fun streamTranslation(
         baseUrl: String,
         accessKey: String,
+        backupApiKey: String = "",
         deviceId: String,
         text: String,
         sourceLang: String,
@@ -350,11 +398,60 @@ class RenderBackendClient {
 
         val request = Request.Builder()
             .url("$cleanBase/api/translate/stream")
-            .withAuth(accessKey)
+            .withAuth(accessKey, backupApiKey)
             .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
             .build()
 
         readSseStreamWithRetry(request, onChunk)
+    }
+
+    suspend fun requestCodeAssist(
+        baseUrl: String,
+        accessKey: String,
+        backupApiKey: String = "",
+        language: String,
+        instruction: String,
+        codeContext: String
+    ): String = withContext(Dispatchers.IO) {
+        val cleanBase = VoicePreferencesRepository.normalizeBaseUrl(baseUrl)
+        val payload = JSONObject()
+            .put("language", language)
+            .put("instruction", instruction)
+            .put("codeContext", codeContext.take(250_000))
+
+        val request = Request.Builder()
+            .url("$cleanBase/api/code/assist")
+            .withAuth(accessKey, backupApiKey)
+            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        httpClient.newCall(request).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw IOException(parseErrorBody(body, response.code, "Code Studio request failed (HTTP ${response.code})"))
+            }
+            val json = JSONObject(body)
+            json.optString("result").trim().ifBlank {
+                throw IOException("AI returned empty code output.")
+            }
+        }
+    }
+
+    private fun isOverloadOrSleepError(message: String): Boolean {
+        val m = message.lowercase()
+        return "heavy load" in m ||
+            "sleeping" in m ||
+            "overloaded" in m ||
+            "high demand" in m ||
+            "unavailable" in m ||
+            "quota" in m ||
+            "rate limit" in m ||
+            "too many requests" in m ||
+            "resource_exhausted" in m ||
+            "resource exhausted" in m ||
+            "429" in m ||
+            "503" in m ||
+            "504" in m
     }
 
     private suspend fun readSseStreamWithRetry(
@@ -373,7 +470,8 @@ class RenderBackendClient {
                 lastError = e
                 val msg = e.message.orEmpty().lowercase()
                 val isAuthOrConfig = "unauthorized" in msg || "401" in msg || "404" in msg || "gemini_api_key" in msg
-                if (attempt == 0 && !emittedAny && !isAuthOrConfig) {
+                val isOverloaded = isOverloadOrSleepError(msg)
+                if (attempt == 0 && !emittedAny && !isAuthOrConfig && !isOverloaded) {
                     Log.w(TAG, "Transient SSE failure on attempt 1 (${e.message}); retrying immediately...")
                     delay(500L)
                     continue
@@ -435,6 +533,7 @@ class RenderBackendClient {
     suspend fun synthesizeSpeech(
         baseUrl: String,
         accessKey: String,
+        backupApiKey: String = "",
         text: String,
         voice: GeminiVoiceOption
     ): GeneratedSpeechAudio = withContext(Dispatchers.IO) {
@@ -445,14 +544,14 @@ class RenderBackendClient {
 
         val request = Request.Builder()
             .url("$cleanBase/api/tts")
-            .withAuth(accessKey)
+            .withAuth(accessKey, backupApiKey)
             .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
             .build()
 
         httpClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
                 val errBody = response.body?.string()
-                throw IOException(parseErrorBody(errBody, response.code, "TTS failed on Render server (HTTP ${response.code})"))
+                throw IOException(parseErrorBody(errBody, response.code, "Speech synthesis failed (HTTP ${response.code})"))
             }
             val bytes = response.body?.bytes() ?: throw IOException("Empty audio response from server.")
             val mimeType = response.header("Content-Type") ?: "audio/pcm;rate=24000"
@@ -463,11 +562,13 @@ class RenderBackendClient {
     fun openLiveWebSocket(
         baseUrl: String,
         accessKey: String,
+        backupApiKey: String = "",
         deviceId: String,
         mode: String,
         voice: GeminiVoiceOption,
         sourceLang: String,
         targetLang: String,
+        localTime: String = "",
         listener: WebSocketListener
     ): WebSocket {
         val cleanBase = VoicePreferencesRepository.normalizeBaseUrl(baseUrl)
@@ -485,11 +586,14 @@ class RenderBackendClient {
             append("&sourceLang=").append(URLEncoder.encode(sourceLang, "UTF-8"))
             append("&targetLang=").append(URLEncoder.encode(targetLang, "UTF-8"))
             append("&deviceId=").append(URLEncoder.encode(deviceId, "UTF-8"))
+            if (localTime.isNotBlank()) {
+                append("&localTime=").append(URLEncoder.encode(localTime, "UTF-8"))
+            }
         }
 
         val request = Request.Builder()
             .url("$wsBase/ws/live?$qs")
-            .withAuth(accessKey)
+            .withAuth(accessKey, backupApiKey)
             .build()
 
         return httpClient.newWebSocket(request, listener)

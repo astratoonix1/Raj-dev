@@ -1,9 +1,14 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -45,6 +50,7 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Settings
@@ -97,7 +103,7 @@ import com.example.ui.ConversationEntry
 import com.example.ui.LiveConnectionState
 import com.example.ui.LiveSessionMode
 import com.example.ui.RajDevUiState
-import com.example.ui.components.AcousticOrb
+import com.example.ui.components.AsciiPortraitFrame
 import com.example.ui.components.CameraVisionView
 import com.example.ui.components.ClickableMessageText
 
@@ -112,12 +118,14 @@ fun LiveAssistantScreen(
     onToggleCameraLens: () -> Unit,
     onCameraFrame: (android.graphics.Bitmap, ByteArray) -> Unit,
     onSnapAndAsk: (String?) -> Unit,
+    onAnalyzePhoto: (android.graphics.Bitmap, String?) -> Unit = { _, _ -> },
     onSendPrompt: (String) -> Unit,
     onSpeakMessage: (String, String) -> Unit,
     onSaveToVault: (String) -> Unit = {},
     onOpenVoiceSheet: () -> Unit,
     onClearChat: () -> Unit,
     onDismissError: () -> Unit,
+    onDismissAlarmNotice: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -143,6 +151,29 @@ fun LiveAssistantScreen(
             onSetCameraEnabled(true)
         } else {
             permissionNotice = "Camera access is required for real-time Camera Vision."
+        }
+    }
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val decoded = decodeSampledBitmap(context, uri, 1024)
+            if (decoded != null) {
+                val custom = promptInput.trim().ifBlank { null }
+                if (custom != null) promptInput = ""
+                onAnalyzePhoto(decoded, custom)
+            } else {
+                Toast.makeText(context, "Could not load selected image.", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    LaunchedEffect(uiState.alarmNotice) {
+        val msg = uiState.alarmNotice
+        if (!msg.isNullOrBlank()) {
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            onDismissAlarmNotice()
         }
     }
 
@@ -478,15 +509,15 @@ fun LiveAssistantScreen(
         }
 
         val handleOrbClick = {
-            if (effectiveLiveState == LiveConnectionState.LIVE_SPEAKING) {
+            if (effectiveLiveState == LiveConnectionState.LIVE_SPEAKING || uiState.isSpeakingOutput) {
                 onInterruptAndSpeak()
             } else {
                 handleStartOrStopLive()
             }
         }
-        val activeAudioLevel = if (isAssistantLive) uiState.audioLevel else 0f
+        val activeOutputLevel = if (uiState.isSpeakingOutput) uiState.outputAudioLevel else 0f
 
-        // Center Stage: Acoustic Orb + Transcript Feed
+        // Center Stage: Pure Talking ASCII Portrait Frame + Transcript Feed
         if (uiState.messages.isEmpty() && !uiState.isCameraEnabled) {
             Column(
                 modifier = Modifier
@@ -495,11 +526,14 @@ fun LiveAssistantScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
-                AcousticOrb(
+                AsciiPortraitFrame(
                     liveState = effectiveLiveState,
+                    isSpeakingOutput = uiState.isSpeakingOutput,
+                    outputAudioLevel = activeOutputLevel,
                     onClick = handleOrbClick,
-                    size = 188.dp,
-                    audioLevel = activeAudioLevel
+                    modifier = Modifier
+                        .width(256.dp)
+                        .height(308.dp)
                 )
 
                 Spacer(modifier = Modifier.height(14.dp))
@@ -526,7 +560,7 @@ fun LiveAssistantScreen(
                     outputCaption = uiState.liveOutputCaption
                 )
 
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(18.dp))
 
                 // Quick Hindi/Hinglish/English Starter Chips
                 QuickStarterChipsRow(
@@ -534,7 +568,7 @@ fun LiveAssistantScreen(
                 )
             }
         } else {
-            // Compact Live Strip when messages or camera are active
+            // Compact Talking Portrait Strip when messages or camera are active
             if (!uiState.isCameraEnabled) {
                 Row(
                     modifier = Modifier
@@ -543,11 +577,14 @@ fun LiveAssistantScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    AcousticOrb(
+                    AsciiPortraitFrame(
                         liveState = effectiveLiveState,
+                        isSpeakingOutput = uiState.isSpeakingOutput,
+                        outputAudioLevel = activeOutputLevel,
                         onClick = handleOrbClick,
-                        size = 64.dp,
-                        audioLevel = activeAudioLevel
+                        modifier = Modifier
+                            .width(78.dp)
+                            .height(94.dp)
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         LiveStatusBadge(
@@ -634,6 +671,28 @@ fun LiveAssistantScreen(
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    // Zero-Permission Photo Picker for Live Image Analysis
+                    FilledTonalIconButton(
+                        onClick = {
+                            photoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        enabled = !uiState.isSendingText,
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            contentColor = MaterialTheme.colorScheme.primary
+                        ),
+                        modifier = Modifier
+                            .size(50.dp)
+                            .testTag("pick_photo_analyze_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Image,
+                            contentDescription = stringResource(R.string.action_analyze_photo)
+                        )
+                    }
+
                     // Camera Vision Toggle
                     FilledTonalIconButton(
                         onClick = handleToggleCamera,
@@ -650,7 +709,7 @@ fun LiveAssistantScreen(
                             }
                         ),
                         modifier = Modifier
-                            .size(52.dp)
+                            .size(50.dp)
                             .testTag("camera_vision_toggle_button")
                     ) {
                         Icon(
@@ -1084,5 +1143,36 @@ private fun ConversationBubble(
                 }
             }
         }
+    }
+}
+
+private fun decodeSampledBitmap(context: Context, uri: Uri, maxSide: Int): Bitmap? {
+    return try {
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, boundsOpts)
+        }
+        var sampleSize = 1
+        val maxDim = maxOf(boundsOpts.outWidth, boundsOpts.outHeight)
+        while (maxDim / sampleSize > maxSide * 2) {
+            sampleSize *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, decodeOpts)
+        } ?: return null
+        val largest = maxOf(decoded.width, decoded.height)
+        if (largest <= maxSide) return decoded
+        val scale = maxSide.toFloat() / largest.toFloat()
+        val resized = Bitmap.createScaledBitmap(
+            decoded,
+            (decoded.width * scale).toInt().coerceAtLeast(1),
+            (decoded.height * scale).toInt().coerceAtLeast(1),
+            true
+        )
+        if (resized !== decoded) decoded.recycle()
+        resized
+    } catch (_: Exception) {
+        null
     }
 }
