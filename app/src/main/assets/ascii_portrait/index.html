@@ -35,7 +35,7 @@
         { x: 0.535, y: 0.436, w: 0.068, h: 0.024 }
       ],
       face: { x: 0.47, y: 0.50, w: 0.17, h: 0.21 },
-      mouth: { x: 0.472, y: 0.580, w: 0.145, h: 0.036, angle: -0.095 },
+      mouth: { x: 0.472, y: 0.579, w: 0.132, h: 0.028, angle: -0.095 },
       wind: { x: 0.5, y: -0.1 },
       body: [
         [[0.261, 0.419], [0.261, 0.292], [0.307, 0.219], [0.43, 0.16], [0.574, 0.187], [0.645, 0.273], [0.676, 0.406], [0.605, 0.383], [0.441, 0.31], [0.338, 0.346]],
@@ -135,7 +135,7 @@
       };
 
       function getMouthConfig() {
-        return settings.mouth || { x: 0.472, y: 0.580, w: 0.145, h: 0.036, angle: -0.095 };
+        return settings.mouth || { x: 0.472, y: 0.579, w: 0.132, h: 0.028, angle: -0.095 };
       }
 
       function build() {
@@ -391,42 +391,32 @@
 
       function animateDetailMouth(level0to5) {
         const open = clamp(level0to5 / 5, 0, 1);
-        if (open <= 0.008 || !faceDetail) return;
+        if (open <= 0.015 || !faceDetail) return;
 
         const m = getMouthConfig();
         const W = cols * cellW, H = rows * cellH;
         const cx = offsetX + m.x * W;
         const cy = offsetY + m.y * H;
         const rx = (m.w * W) * 0.5;
-        const baseRy = Math.max(4, (m.h * H) * 0.5);
+        const baseRy = Math.max(3, (m.h * H) * 0.5);
         const angle = m.angle || 0;
 
-        const openCurve = Math.pow(open, 0.9);
-        const jawDrop = openCurve * baseRy * 2.55;
-        const openRy = Math.max(1.6, openCurve * baseRy * 1.58);
-        const lipWidth = rx * (0.86 + openCurve * 0.12);
+        // Mouth-only animation anchored strictly on the natural lip parting line.
+        // Jawline, chin, upper lip, and nose stay 100% locked — zero vertical face shift.
+        const openCurve = Math.pow(open, 0.92);
+        const openRy = Math.max(1.2, openCurve * baseRy * 1.18);
+        const lipWidth = rx * (0.78 + openCurve * 0.16);
 
         ctx.save();
         ctx.translate(cx, cy);
         ctx.rotate(angle);
 
-        // Shift lower lip & chin smoothly downward
-        ctx.save();
-        ctx.beginPath();
-        ctx.ellipse(0, baseRy * 2.1 + jawDrop * 0.45, rx * 1.45, baseRy * 3.1 + jawDrop * 0.5, 0, 0, Math.PI * 2);
-        ctx.clip();
-        ctx.translate(0, jawDrop);
-        ctx.rotate(-angle);
-        ctx.translate(-cx, -cy);
-        ctx.drawImage(faceDetail, offsetX, offsetY, W, H);
-        ctx.restore();
-
-        // Organic mouth cavity
+        // Organic tapered mouth opening that blends inside the natural lips
         const cavityPath = () => {
           ctx.beginPath();
           ctx.moveTo(-lipWidth, 0);
-          ctx.quadraticCurveTo(0, -openRy * 0.42, lipWidth, 0);
-          ctx.quadraticCurveTo(0, openRy * 1.98, -lipWidth, 0);
+          ctx.quadraticCurveTo(0, -openRy * 0.52, lipWidth, 0);
+          ctx.quadraticCurveTo(0, openRy * 1.38, -lipWidth, 0);
           ctx.closePath();
         };
 
@@ -434,47 +424,48 @@
         cavityPath();
         ctx.clip();
 
-        const cavGrad = ctx.createRadialGradient(0, openRy * 0.5, openRy * 0.1, 0, openRy * 0.45, lipWidth * 1.05);
-        cavGrad.addColorStop(0, "#1c080a");
-        cavGrad.addColorStop(0.65, "#0d0405");
-        cavGrad.addColorStop(1, "#040102");
+        const cavGrad = ctx.createRadialGradient(0, openRy * 0.35, openRy * 0.08, 0, openRy * 0.35, lipWidth * 1.02);
+        cavGrad.addColorStop(0, "#1d090b");
+        cavGrad.addColorStop(0.68, "#0e0406");
+        cavGrad.addColorStop(1, "#050203");
         ctx.fillStyle = cavGrad;
-        ctx.fillRect(-lipWidth - 4, -openRy - 4, lipWidth * 2 + 8, openRy * 3.5 + 8);
+        ctx.fillRect(-lipWidth - 4, -openRy - 4, lipWidth * 2 + 8, openRy * 2.8 + 8);
 
-        if (open > 0.2) {
-          const teethAlpha = clamp((open - 0.2) * 1.3, 0, 0.85);
-          const teethH = Math.min(openRy * 0.52, baseRy * 0.56);
-          ctx.fillStyle = `rgba(238, 226, 214, ${teethAlpha * 0.76})`;
+        if (open > 0.24) {
+          const teethAlpha = clamp((open - 0.24) * 1.25, 0, 0.72);
+          const teethH = Math.min(openRy * 0.44, baseRy * 0.42);
+          ctx.fillStyle = `rgba(236, 224, 212, ${teethAlpha * 0.72})`;
           ctx.beginPath();
-          ctx.ellipse(0, -openRy * 0.08, lipWidth * 0.68, teethH, 0, 0, Math.PI);
+          ctx.ellipse(0, -openRy * 0.06, lipWidth * 0.62, teethH, 0, 0, Math.PI);
           ctx.fill();
         }
 
-        if (open > 0.44) {
-          const tongueAlpha = clamp((open - 0.44) * 1.45, 0, 0.68);
-          ctx.fillStyle = `rgba(128, 44, 48, ${tongueAlpha})`;
+        if (open > 0.50) {
+          const tongueAlpha = clamp((open - 0.50) * 1.35, 0, 0.62);
+          ctx.fillStyle = `rgba(128, 46, 50, ${tongueAlpha})`;
           ctx.beginPath();
-          ctx.ellipse(0, openRy * 1.15, lipWidth * 0.56, openRy * 0.54, 0, Math.PI, Math.PI * 2);
+          ctx.ellipse(0, openRy * 0.88, lipWidth * 0.50, openRy * 0.42, 0, Math.PI, Math.PI * 2);
           ctx.fill();
         }
 
-        const glyphSize = Math.max(4.5, cellH * 0.56);
+        const glyphSize = Math.max(4.0, cellH * 0.50);
         ctx.font = `bold ${glyphSize}px ${FONT}`;
         ctx.textBaseline = "middle";
-        ctx.fillStyle = "rgba(190, 120, 110, 0.28)";
+        ctx.fillStyle = "rgba(190, 120, 110, 0.24)";
         const stepX = glyphSize * CHAR_ASPECT * 1.15;
         const stepY = glyphSize * 0.95;
         let charIdx = 0;
-        for (let yy = -openRy * 0.3; yy <= openRy * 1.5; yy += stepY) {
-          for (let xx = -lipWidth * 0.85; xx <= lipWidth * 0.85; xx += stepX) {
+        for (let yy = -openRy * 0.3; yy <= openRy * 1.15; yy += stepY) {
+          for (let xx = -lipWidth * 0.82; xx <= lipWidth * 0.82; xx += stepX) {
             ctx.fillText(nameAt(charIdx++), xx, yy);
           }
         }
         ctx.restore();
 
+        // Soft feathered edge so the mouth melts into the natural lips
         cavityPath();
-        ctx.strokeStyle = "rgba(32, 14, 12, 0.78)";
-        ctx.lineWidth = Math.max(1.2, baseRy * 0.14);
+        ctx.strokeStyle = "rgba(28, 12, 10, 0.55)";
+        ctx.lineWidth = Math.max(1.0, baseRy * 0.12);
         ctx.stroke();
 
         ctx.restore();
