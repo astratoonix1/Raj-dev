@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
 import android.widget.Toast
@@ -45,6 +46,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.CameraAlt
@@ -59,6 +61,7 @@ import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
@@ -66,6 +69,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -74,6 +78,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -88,6 +93,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -126,6 +132,7 @@ fun LiveAssistantScreen(
     onSpeakMessage: (String, String) -> Unit,
     onSaveToVault: (String) -> Unit = {},
     onOpenVoiceSheet: () -> Unit,
+    onOpenImageStudio: () -> Unit = {},
     onClearChat: () -> Unit,
     onDismissError: () -> Unit,
     onDismissAlarmNotice: () -> Unit = {},
@@ -134,6 +141,12 @@ fun LiveAssistantScreen(
     val context = LocalContext.current
     var promptInput by rememberSaveable { mutableStateOf("") }
     var permissionNotice by remember { mutableStateOf<String?>(null) }
+
+    // Customizable photo analysis state
+    var pendingPhoto by remember { mutableStateOf<Bitmap?>(null) }
+    var analysisMode by rememberSaveable { mutableStateOf("Detailed") }
+    var analysisLanguage by rememberSaveable { mutableStateOf("Hinglish") }
+    var analysisQuestion by rememberSaveable { mutableStateOf("") }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -163,9 +176,8 @@ fun LiveAssistantScreen(
         if (uri != null) {
             val decoded = decodeSampledBitmap(context, uri, 1024)
             if (decoded != null) {
-                val custom = promptInput.trim().ifBlank { null }
-                if (custom != null) promptInput = ""
-                onAnalyzePhoto(decoded, custom)
+                analysisQuestion = promptInput.trim()
+                pendingPhoto = decoded
             } else {
                 Toast.makeText(context, "Could not load selected image.", Toast.LENGTH_SHORT).show()
             }
@@ -695,7 +707,7 @@ fun LiveAssistantScreen(
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Zero-Permission Photo Picker for Live Image Analysis
+                    // Zero-Permission Photo Picker for Customizable Image Analysis
                     FilledTonalIconButton(
                         onClick = {
                             photoPickerLauncher.launch(
@@ -708,12 +720,29 @@ fun LiveAssistantScreen(
                             contentColor = MaterialTheme.colorScheme.primary
                         ),
                         modifier = Modifier
-                            .size(50.dp)
+                            .size(48.dp)
                             .testTag("pick_photo_analyze_button")
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Image,
                             contentDescription = stringResource(R.string.action_analyze_photo)
+                        )
+                    }
+
+                    // Nano Banana Image Studio Quick Shortcut
+                    FilledTonalIconButton(
+                        onClick = onOpenImageStudio,
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            contentColor = MaterialTheme.colorScheme.secondary
+                        ),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("open_image_studio_dock_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AutoAwesome,
+                            contentDescription = stringResource(R.string.image_studio_title)
                         )
                     }
 
@@ -906,6 +935,111 @@ fun LiveAssistantScreen(
                 }
             }
         }
+    }
+
+    // Customizable Photo Analysis Dialog
+    pendingPhoto?.let { photo ->
+        val modes = listOf("Detailed", "Read Text (OCR)", "Solve / Study", "Explain Code", "Identify", "Translate")
+        val langs = listOf("Hinglish", "Hindi", "English", "Bengali", "Assamese")
+        AlertDialog(
+            onDismissRequest = { pendingPhoto = null },
+            title = { Text("Customize Photo Analysis") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Image(
+                        bitmap = photo.asImageBitmap(),
+                        contentDescription = "Selected photo preview",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(150.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                    )
+                    Text(
+                        text = "MODE",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        modes.forEach { mode ->
+                            FilterChip(
+                                selected = analysisMode == mode,
+                                onClick = { analysisMode = mode },
+                                label = { Text(mode, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                    Text(
+                        text = "REPLY LANGUAGE",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        langs.forEach { lang ->
+                            FilterChip(
+                                selected = analysisLanguage == lang,
+                                onClick = { analysisLanguage = lang },
+                                label = { Text(lang, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = analysisQuestion,
+                        onValueChange = { analysisQuestion = it },
+                        label = { Text("Custom question (optional)") },
+                        placeholder = { Text("e.g. Solve Q3 or explain this screen") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("photo_analysis_question_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val modeInstruction = when (analysisMode) {
+                            "Read Text (OCR)" -> "Extract and transcribe ALL visible text cleanly and accurately."
+                            "Solve / Study" -> "Read the question/problem in the photo and solve it step-by-step clearly."
+                            "Explain Code" -> "Read any code, error message, or UI shown and explain issues + exact fixes."
+                            "Identify" -> "Identify the objects/products/landmarks in this photo, key details, and approximate context."
+                            "Translate" -> "Read all text in this photo and translate it naturally."
+                            else -> "Analyze this image in clear, structured detail including objects, text, scene, and key takeaways."
+                        }
+                        val extra = analysisQuestion.trim()
+                        val fullPrompt = buildString {
+                            append("Analyze this image in $analysisLanguage language.\n")
+                            append("Mode ($analysisMode): $modeInstruction")
+                            if (extra.isNotBlank()) {
+                                append("\nUser Question: $extra")
+                            }
+                        }
+                        promptInput = ""
+                        pendingPhoto = null
+                        onAnalyzePhoto(photo, fullPrompt)
+                    },
+                    modifier = Modifier.testTag("photo_analysis_confirm_button")
+                ) {
+                    Text("Analyze Photo")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingPhoto = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 
@@ -1172,19 +1306,35 @@ private fun ConversationBubble(
 
 private fun decodeSampledBitmap(context: Context, uri: Uri, maxSide: Int): Bitmap? {
     return try {
-        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, boundsOpts)
-        }
-        var sampleSize = 1
-        val maxDim = maxOf(boundsOpts.outWidth, boundsOpts.outHeight)
-        while (maxDim / sampleSize > maxSide * 2) {
-            sampleSize *= 2
-        }
-        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-        val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, decodeOpts)
+        val decoded = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val source = ImageDecoder.createSource(context.contentResolver, uri)
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val maxDim = maxOf(info.size.width, info.size.height)
+                if (maxDim > maxSide) {
+                    val scale = maxSide.toFloat() / maxDim.toFloat()
+                    decoder.setTargetSize(
+                        (info.size.width * scale).toInt().coerceAtLeast(1),
+                        (info.size.height * scale).toInt().coerceAtLeast(1)
+                    )
+                }
+            }
+        } else {
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, boundsOpts)
+            }
+            var sampleSize = 1
+            val maxDim = maxOf(boundsOpts.outWidth, boundsOpts.outHeight)
+            while (maxDim / sampleSize > maxSide * 2) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, decodeOpts)
+            }
         } ?: return null
+
         val largest = maxOf(decoded.width, decoded.height)
         if (largest <= maxSide) return decoded
         val scale = maxSide.toFloat() / largest.toFloat()

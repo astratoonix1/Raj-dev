@@ -9,6 +9,7 @@ import com.example.ai.AppUpdateInfo
 import com.example.ai.CommunicationAudioManager
 import com.example.ai.DirectGeminiRestClient
 import com.example.ai.GeminiAiEngine
+import com.example.ai.GeneratedImageResult
 import com.example.ai.GeneratedSpeechAudio
 import com.example.ai.LiveAudioPipeline
 import com.example.ai.PcmAudioPlayer
@@ -814,21 +815,40 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
     suspend fun assistCodeStudio(
         language: String,
         instruction: String,
-        codeContext: String
+        codeContext: String,
+        projectMode: Boolean = false
     ): Result<String> {
         val cleanInstruction = instruction.trim()
         if (cleanInstruction.isBlank()) {
             return Result.failure(IllegalArgumentException("Please enter what you want the code assistant to do."))
         }
+        val effectiveInstruction = if (projectMode) {
+            buildString {
+                appendLine(cleanInstruction)
+                appendLine()
+                appendLine("IMPORTANT: Output EVERY file separately using this EXACT format with NO markdown fences around markers:")
+                appendLine("===FILE: filename.ext===")
+                appendLine("<complete full file content>")
+                appendLine("===END_FILE===")
+                appendLine("Use simple relative filenames (e.g. index.html, style.css, app.js, main.py). Avoid placeholders or TODOs.")
+            }.trim()
+        } else {
+            cleanInstruction
+        }
         val fallbackPrompt = buildString {
             appendLine("You are a senior software engineer inside Raj Dev Code Studio.")
             appendLine("Language: $language")
-            appendLine("Task: $cleanInstruction")
-            if (codeContext.isNotBlank()) {
-                appendLine("Current file context (trimmed if huge):")
-                appendLine(codeContext.take(120_000))
+            if (projectMode) {
+                appendLine("Task (Multi-File Project Mode):")
+                appendLine(effectiveInstruction)
+            } else {
+                appendLine("Task: $cleanInstruction")
+                if (codeContext.isNotBlank()) {
+                    appendLine("Current file context (trimmed if huge):")
+                    appendLine(codeContext.take(120_000))
+                }
+                appendLine("Return clean, complete, production-ready code with brief comments.")
             }
-            appendLine("Return clean, complete, production-ready code with brief comments.")
         }
         _uiState.update { it.copy(isCodeBusy = true) }
         return try {
@@ -840,7 +860,8 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
                         apiKey = userToken,
                         language = language,
                         instruction = cleanInstruction,
-                        codeContext = codeContext
+                        codeContext = codeContext,
+                        projectMode = projectMode
                     )
                 } catch (c: CancellationException) {
                     throw c
@@ -867,8 +888,8 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
                         accessKey = prefs.backendAccessKey,
                         backupApiKey = userToken,
                         language = language,
-                        instruction = cleanInstruction,
-                        codeContext = codeContext
+                        instruction = effectiveInstruction,
+                        codeContext = if (projectMode) "" else codeContext
                     )
                 } catch (c: CancellationException) {
                     throw c
@@ -908,6 +929,74 @@ class RajDevViewModel(application: Application) : AndroidViewModel(application) 
             Result.failure(IllegalStateException(enhanceErrorMessage(e.localizedMessage)))
         } finally {
             _uiState.update { it.copy(isCodeBusy = false) }
+        }
+    }
+
+    /**
+     * Generates or edits an image using Nano Banana models.
+     * Uses the user's optional pasted API token first; otherwise automatically routes
+     * through the hosted cloud backend's configured API key.
+     */
+    suspend fun generateNanoBananaImage(
+        prompt: String,
+        style: String,
+        aspectRatio: String,
+        referenceImage: Bitmap?
+    ): Result<GeneratedImageResult> {
+        val cleanPrompt = prompt.trim()
+        if (cleanPrompt.isBlank()) {
+            return Result.failure(IllegalArgumentException("Please describe the image you want to create."))
+        }
+        val prefs = preferences.value
+        val userToken = prefs.backupApiKey.trim()
+        return try {
+            val result = if (userToken.isNotBlank()) {
+                try {
+                    directGeminiClient.generateImageWithNanoBanana(
+                        apiKey = userToken,
+                        prompt = cleanPrompt,
+                        style = style,
+                        aspectRatio = aspectRatio,
+                        referenceImage = referenceImage
+                    )
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (tokenErr: Exception) {
+                    if (prefs.isRenderBackendActive) {
+                        Log.w(TAG, "Direct Nano Banana token failed (${tokenErr.message}); falling back to hosted backend...")
+                        renderClient.generateImage(
+                            baseUrl = prefs.backendUrl,
+                            accessKey = prefs.backendAccessKey,
+                            backupApiKey = "",
+                            prompt = cleanPrompt,
+                            style = style,
+                            aspectRatio = aspectRatio,
+                            referenceImage = referenceImage
+                        )
+                    } else {
+                        throw tokenErr
+                    }
+                }
+            } else if (prefs.isRenderBackendActive) {
+                renderClient.generateImage(
+                    baseUrl = prefs.backendUrl,
+                    accessKey = prefs.backendAccessKey,
+                    backupApiKey = "",
+                    prompt = cleanPrompt,
+                    style = style,
+                    aspectRatio = aspectRatio,
+                    referenceImage = referenceImage
+                )
+            } else {
+                throw IllegalStateException(
+                    "Cloud service is not connected. Enable Cloud Backend Sync or add an optional API token in Raj Dev Profile."
+                )
+            }
+            Result.success(result)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException(enhanceErrorMessage(e.localizedMessage)))
         }
     }
 

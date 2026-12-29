@@ -38,6 +38,14 @@
     <string name="settings_games_hub_subtitle">Multi-sport scoreboards, 4/8/16 brackets, notes vault &amp; poster studio</string>
     <string name="code_studio_title">Code Studio</string>
     <string name="code_studio_subtitle">10,000-line local editor with AI coding assist</string>
+    <string name="song_studio_title">Song Studio</string>
+    <string name="song_studio_subtitle">Create songs from lyrics · Songpress</string>
+    <string name="song_studio_lyrics_helper_title">AI Lyrics Helper</string>
+    <string name="song_studio_webgpu_hint">Runs on-device via WebGPU. If slow here, tap Open in Chrome.</string>
+    <string name="song_studio_open_chrome">Open in Chrome</string>
+    <string name="image_studio_title">Image Studio</string>
+    <string name="image_studio_subtitle_ready">Nano Banana image generation &amp; editing</string>
+    <string name="image_studio_subtitle_needs_token">Connect Cloud Service or add optional API token</string>
     <string name="settings_app_update_title">App Update</string>
     <string name="settings_app_update_subtitle">Check for the latest release from your cloud service</string>
     <string name="action_check_update">Check Update</string>

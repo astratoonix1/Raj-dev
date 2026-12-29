@@ -75,6 +75,16 @@ const TTS_MODELS = [
   'gemini-2.5-pro-preview-tts',
 ].filter((v, i, a) => v && a.indexOf(v) === i);
 
+const IMAGE_MODELS = [
+  (process.env.GEMINI_IMAGE_MODEL || 'gemini-3.1-flash-image').trim(),
+  'gemini-2.5-flash-image',
+  'gemini-2.5-flash-image-preview',
+  'gemini-nano-banana-2.1',
+  'gemini-nano-banana-3',
+].filter((v, i, a) => v && a.indexOf(v) === i);
+
+const ALLOWED_ASPECT_RATIOS = new Set(['1:1', '16:9', '9:16', '4:3', '3:4']);
+
 const ALLOWED_VOICES = new Set(['Zephyr', 'Kore', 'Aoede', 'Puck', 'Charon', 'Fenrir']);
 const DEVICE_ID_REGEX = /^[a-zA-Z0-9_-]{4,64}$/;
 
@@ -343,7 +353,7 @@ app.get('/', (_req, res) => {
     service: 'Raj Dev Live AI Backend',
     aiConfigured: Boolean(genAI),
     mongodb: dbStatus,
-    endpoints: ['/health', '/api/status', '/api/chat/stream', '/api/translate/stream', '/api/tts', '/ws/live'],
+    endpoints: ['/health', '/api/status', '/api/chat/stream', '/api/translate/stream', '/api/tts', '/api/code/assist', '/api/image/generate', '/ws/live'],
   });
 });
 
@@ -378,6 +388,7 @@ app.get('/api/status', requireAuth, (_req, res) => {
       chat: CHAT_MODELS,
       fast: FAST_MODELS,
       tts: TTS_MODELS,
+      image: IMAGE_MODELS,
     },
   });
 });
@@ -780,6 +791,90 @@ app.post('/api/code/assist', requireAuth, async (req, res) => {
   }
 
   res.status(502).json({ error: lastError?.message || 'Coding assistant request failed.' });
+});
+
+// -----------------------------------------------------------------------------
+// Nano Banana Image Generation & Editing Route (Uses server GEMINI_API_KEY,
+// or optional user x-gemini-api-key header first when supplied)
+// -----------------------------------------------------------------------------
+app.post('/api/image/generate', requireAuth, async (req, res) => {
+  if (!ensureAiConfigured(req, res)) return;
+
+  const rawPrompt = sanitizeString(req.body?.prompt, 2000);
+  const style = sanitizeString(req.body?.style, 40) || 'Realistic';
+  const rawRatio = sanitizeString(req.body?.aspectRatio, 10) || '1:1';
+  const aspectRatio = ALLOWED_ASPECT_RATIOS.has(rawRatio) ? rawRatio : '1:1';
+  const refImageBase64 = typeof req.body?.referenceImageBase64 === 'string'
+    ? req.body.referenceImageBase64.trim()
+    : '';
+
+  if (!rawPrompt) {
+    return res.status(400).json({ error: 'Image prompt is required.' });
+  }
+  if (refImageBase64.length > 8_000_000) {
+    return res.status(413).json({ error: 'Reference image is too large.' });
+  }
+
+  const fullPrompt =
+    style && style.toLowerCase() !== 'none'
+      ? `${rawPrompt}. Style: ${style}, high detail, crisp lighting, clean composition.`
+      : rawPrompt;
+
+  const userParts = [];
+  if (refImageBase64) {
+    userParts.push({
+      inlineData: {
+        mimeType: 'image/jpeg',
+        data: refImageBase64,
+      },
+    });
+  }
+  userParts.push({ text: fullPrompt });
+
+  const contents = [{ role: 'user', parts: userParts }];
+  const keyPool = getRequestApiKeys(req);
+  let lastError = null;
+
+  for (let kIdx = 0; kIdx < keyPool.length; kIdx++) {
+    const client = getGenAIClient(keyPool[kIdx]);
+    for (const model of IMAGE_MODELS) {
+      try {
+        const response = await client.models.generateContent({
+          model,
+          contents,
+          config: {
+            responseModalities: ['TEXT', 'IMAGE'],
+            imageConfig: {
+              aspectRatio,
+            },
+          },
+        });
+        const parts = response?.candidates?.[0]?.content?.parts || [];
+        let caption = '';
+        let imageBase64 = '';
+        let mimeType = 'image/png';
+        for (const p of parts) {
+          if (typeof p?.text === 'string' && p.text.trim()) {
+            caption = caption ? `${caption}\n${p.text.trim()}` : p.text.trim();
+          }
+          if (p?.inlineData?.data && !imageBase64) {
+            imageBase64 = p.inlineData.data;
+            if (p.inlineData.mimeType) mimeType = p.inlineData.mimeType;
+          }
+        }
+        if (imageBase64) {
+          return res.json({ imageBase64, mimeType, caption, model });
+        }
+        lastError = new Error(caption || 'Model returned text only without an image.');
+      } catch (err) {
+        console.warn(`[image/generate] Key#${kIdx + 1} Model ${model} failed: ${err.message}`);
+        lastError = err;
+        if (isQuotaError(err) && kIdx + 1 < keyPool.length) break;
+      }
+    }
+  }
+
+  res.status(502).json({ error: lastError?.message || 'Image generation failed on server.' });
 });
 
 // JSON 404 fallback so Express never emits an HTML <!DOCTYPE html> page

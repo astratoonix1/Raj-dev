@@ -3,4 +3,10 @@
     <cache-path
         name="shared_posters"
         path="posters/" />
+    <cache-path
+        name="shared_images"
+        path="generated_images/" />
+    <cache-path
+        name="shared_code"
+        path="code_exports/" />
 </paths>

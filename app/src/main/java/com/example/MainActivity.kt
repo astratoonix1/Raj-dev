@@ -57,6 +57,8 @@ import com.example.code.CodeStudioScreen
 import com.example.data.RajDevProfile
 import com.example.hub.HubViewModel
 import com.example.hub.ui.GamesHubScreen
+import com.example.image.ImageStudioScreen
+import com.example.music.SongStudioScreen
 import com.example.ui.RajDevViewModel
 import com.example.ui.components.VoiceSelectorSheet
 import com.example.ui.screens.LiveAssistantScreen
@@ -136,6 +138,8 @@ private fun RajDevAppRoot(
     var showVoiceSheet by rememberSaveable { mutableStateOf(false) }
     var showGamesHub by rememberSaveable { mutableStateOf(false) }
     var showCodeStudio by rememberSaveable { mutableStateOf(false) }
+    var showSongStudio by rememberSaveable { mutableStateOf(false) }
+    var showImageStudio by rememberSaveable { mutableStateOf(false) }
 
     if (showGamesHub) {
         Scaffold(
@@ -162,10 +166,45 @@ private fun RajDevAppRoot(
             CodeStudioScreen(
                 isAiBusy = uiState.isCodeBusy,
                 hasCustomApiToken = prefs.backupApiKey.isNotBlank(),
-                onRequestAiAssist = { language, instruction, codeContext ->
-                    viewModel.assistCodeStudio(language, instruction, codeContext)
+                onRequestAiAssist = { language, instruction, codeContext, projectMode ->
+                    viewModel.assistCodeStudio(language, instruction, codeContext, projectMode)
                 },
                 onBack = { showCodeStudio = false },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            )
+        }
+        return
+    }
+
+    if (showSongStudio) {
+        Scaffold(
+            containerColor = ComposeColor.Transparent,
+            contentWindowInsets = WindowInsets.safeDrawing
+        ) { innerPadding ->
+            SongStudioScreen(
+                onGenerateLyrics = { prompt -> viewModel.askHubAiOneShot(prompt) },
+                onBack = { showSongStudio = false },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            )
+        }
+        return
+    }
+
+    if (showImageStudio) {
+        Scaffold(
+            containerColor = ComposeColor.Transparent,
+            contentWindowInsets = WindowInsets.safeDrawing
+        ) { innerPadding ->
+            ImageStudioScreen(
+                hasCustomApiToken = prefs.backupApiKey.isNotBlank() || prefs.isRenderBackendActive,
+                onGenerateImage = { prompt, style, aspectRatio, referenceImage ->
+                    viewModel.generateNanoBananaImage(prompt, style, aspectRatio, referenceImage)
+                },
+                onBack = { showImageStudio = false },
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
@@ -241,6 +280,8 @@ private fun RajDevAppRoot(
                             },
                             onOpenVoiceSheet = { showVoiceSheet = true },
                             onOpenCodeStudio = { showCodeStudio = true },
+                            onOpenSongStudio = { showSongStudio = true },
+                            onOpenImageStudio = { showImageStudio = true },
                             modifier = Modifier.widthIn(max = 760.dp)
                         )
                     }
@@ -295,6 +336,8 @@ private fun RajDevAppRoot(
                     },
                     onOpenVoiceSheet = { showVoiceSheet = true },
                     onOpenCodeStudio = { showCodeStudio = true },
+                    onOpenSongStudio = { showSongStudio = true },
+                    onOpenImageStudio = { showImageStudio = true },
                     modifier = Modifier.padding(innerPadding)
                 )
             }
@@ -332,6 +375,16 @@ private fun RajDevAppRoot(
                 showVoiceSheet = false
                 showCodeStudio = true
             },
+            onOpenSongStudio = {
+                viewModel.dismissVoiceError()
+                showVoiceSheet = false
+                showSongStudio = true
+            },
+            onOpenImageStudio = {
+                viewModel.dismissVoiceError()
+                showVoiceSheet = false
+                showImageStudio = true
+            },
             onSaveBackupApiKey = viewModel::testAndSaveBackupApiKey,
             onScheduleAlarm = viewModel::scheduleManualAlarm,
             onClearAlarm = viewModel::clearSavedAlarm,
@@ -356,6 +409,8 @@ private fun StudioScreenContent(
     onSaveToVault: (String) -> Unit,
     onOpenVoiceSheet: () -> Unit,
     onOpenCodeStudio: () -> Unit,
+    onOpenSongStudio: () -> Unit,
+    onOpenImageStudio: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     when (currentTab) {
@@ -374,6 +429,7 @@ private fun StudioScreenContent(
             onSpeakMessage = viewModel::speakMessage,
             onSaveToVault = onSaveToVault,
             onOpenVoiceSheet = onOpenVoiceSheet,
+            onOpenImageStudio = onOpenImageStudio,
             onClearChat = viewModel::clearConversation,
             onDismissError = viewModel::dismissAssistantError,
             onDismissAlarmNotice = viewModel::dismissAlarmNotice,
@@ -423,6 +479,8 @@ private fun StudioScreenContent(
             onCheckUpdate = viewModel::refreshAppUpdate,
             onSaveBackupApiKey = viewModel::testAndSaveBackupApiKey,
             onOpenCodeStudio = onOpenCodeStudio,
+            onOpenSongStudio = onOpenSongStudio,
+            onOpenImageStudio = onOpenImageStudio,
             onScheduleAlarm = viewModel::scheduleManualAlarm,
             onClearAlarm = viewModel::clearSavedAlarm,
             modifier = modifier

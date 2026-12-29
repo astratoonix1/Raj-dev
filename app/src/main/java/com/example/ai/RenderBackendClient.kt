@@ -1,6 +1,7 @@
 package com.example.ai
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.Base64
 import android.util.Log
 import com.example.data.GeminiVoiceOption
@@ -434,6 +435,92 @@ class RenderBackendClient {
             json.optString("result").trim().ifBlank {
                 throw IOException("AI returned empty code output.")
             }
+        }
+    }
+
+    suspend fun generateImage(
+        baseUrl: String,
+        accessKey: String,
+        backupApiKey: String = "",
+        prompt: String,
+        style: String,
+        aspectRatio: String,
+        referenceImage: Bitmap? = null
+    ): GeneratedImageResult = withContext(Dispatchers.IO) {
+        val cleanBase = VoicePreferencesRepository.normalizeBaseUrl(baseUrl)
+        val payload = JSONObject()
+            .put("prompt", prompt)
+            .put("style", style)
+            .put("aspectRatio", aspectRatio)
+
+        if (referenceImage != null) {
+            val safeBitmap = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+                referenceImage.config == Bitmap.Config.HARDWARE
+            ) {
+                referenceImage.copy(Bitmap.Config.ARGB_8888, false) ?: referenceImage
+            } else {
+                referenceImage
+            }
+            val largest = maxOf(safeBitmap.width, safeBitmap.height)
+            val maxSide = 1024
+            val scaled = if (largest > maxSide) {
+                val factor = maxSide.toFloat() / largest.toFloat()
+                Bitmap.createScaledBitmap(
+                    safeBitmap,
+                    (safeBitmap.width * factor).toInt().coerceAtLeast(1),
+                    (safeBitmap.height * factor).toInt().coerceAtLeast(1),
+                    true
+                )
+            } else {
+                safeBitmap
+            }
+            val stream = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, 84, stream)
+            if (scaled !== safeBitmap && scaled !== referenceImage) scaled.recycle()
+            if (safeBitmap !== referenceImage) safeBitmap.recycle()
+            payload.put("referenceImageBase64", Base64.encodeToString(stream.toByteArray(), Base64.NO_WRAP))
+        }
+
+        val request = Request.Builder()
+            .url("$cleanBase/api/image/generate")
+            .withAuth(accessKey, backupApiKey)
+            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .build()
+
+        httpClient.newCall(request).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                if (response.code == 404) {
+                    throw IOException(
+                        "Image generation route (/api/image/generate) is not live on your cloud backend yet. Add it to your Koyeb server and redeploy, or paste an optional API token in Raj Dev Profile."
+                    )
+                }
+                throw IOException(
+                    parseErrorBody(
+                        body,
+                        response.code,
+                        "Image generation failed (HTTP ${response.code}). Try adding an optional API token in Raj Dev Profile."
+                    )
+                )
+            }
+            if (looksLikeHtml(body) || !body.trimStart().startsWith("{")) {
+                throw IOException("Cloud server returned an unexpected response for image generation.")
+            }
+            val json = JSONObject(body)
+            val b64 = json.optString("imageBase64")
+            if (b64.isBlank()) {
+                throw IOException(json.optString("error").ifBlank { "Server returned no image data." })
+            }
+            val bytes = Base64.decode(b64, Base64.DEFAULT)
+            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                ?: throw IOException("Could not decode generated image.")
+            GeneratedImageResult(
+                bitmap = bmp,
+                bytes = bytes,
+                mimeType = json.optString("mimeType").ifBlank { "image/png" },
+                caption = json.optString("caption").trim(),
+                modelUsed = json.optString("model").ifBlank { "nano-banana" }
+            )
         }
     }
 
